@@ -14,6 +14,12 @@
 --     3) 前端只发一次裸 Shift_L/Shift_R，字母仍是小写：记住这次 Shift，
 --        紧跟着的第一个字母按大写处理。
 --
+-- 注意：Shift 同时又是 ascii_composer 的中英切换键（见 default.custom.yaml
+--   ／schema 的 ascii_composer/switch_key）。桌面端点一下 Shift 切中英时，
+--   这个 Shift 不能继续被当成「大写键」——否则切换后的第一个字母会被本
+--   处理器吞成大写直出，看起来就是「切完中英，第一个字母大写且不进输入
+--   状态」。因此裸 Shift 的记账只在「按住期间」有效，松开即作废。
+--
 -- 只在「非西文态 + 没有正在输入」时接管，所以不影响：
 --   * 西文态（ascii_mode）下的正常英文输入；
 --   * 已经输入了虎码编码之后的继续输入；
@@ -29,42 +35,51 @@ local function letter_of(repr)
 end
 
 local function is_shift_key(repr)
-  return repr == "Shift_L" or repr == "Shift_R" or repr == "Shift"
+  -- repr 在按下时是 "Shift_L"，松开时是 "Shift+Release+Shift_L"，
+  -- 修饰前缀顺序不固定，取最后一段键名再判断。
+  local name = (repr:gsub("^.*Release%+", ""):gsub("^.*%+", ""))
+  return name == "Shift_L" or name == "Shift_R" or name == "Shift"
 end
 
 function M.init(env)
-  M.shift_pending = false
+  env.shift_pending = false
 end
 
 function M.fini(env)
-  M.shift_pending = false
+  env.shift_pending = false
 end
 
 function M.processor(key, env)
+  local repr = key:repr()
+
   if key:release() then
+    -- Shift 松开：本次 Shift 只是「单击切中英」，不是大写键，立刻作废记账。
+    -- 若前端只发裸 Shift、不发释放（部分手机），这里的记账仍会保留。
+    if is_shift_key(repr) then
+      env.shift_pending = false
+    end
     return kNoop
   end
+
   if key:ctrl() or key:alt() or key:super() then
     return kNoop
   end
 
-  local repr = key:repr()
-
   -- 记录裸 Shift 按下：有些前端只在 Shift 键本身发一次 Shift_L
   if is_shift_key(repr) then
-    M.shift_pending = true
+    env.shift_pending = true
     return kNoop
   end
 
   local ch = letter_of(repr)
   if not ch then
     -- 任何其他按键都清掉「刚按过 Shift」的状态，避免误伤后续中文输入
-    M.shift_pending = false
+    env.shift_pending = false
     return kNoop
   end
 
-  local pending = M.shift_pending
-  M.shift_pending = false
+  local pending = env.shift_pending
+  env.shift_pending = false
 
   local ctx = env.engine.context
   if ctx:is_composing() or ctx:get_option("ascii_mode") then

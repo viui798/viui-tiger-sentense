@@ -2,6 +2,19 @@
 
 本文件记录「芝士虎整」方案包的主要更新。虎整句方案版本见 `tiger_sentence.schema.yaml` 中 `schema.version`（当前 `1.6.20261030.1`，基于上游 `1.6.20261030.1` / `e86ceeb` 发布）。
 
+## 未发布
+
+### 修复 Shift 大写直出与中英切换的冲突
+
+`lua/shift_upper.lua`：
+
+- 裸 Shift 的记账从模块级 `M.shift_pending` 改为按引擎隔离的 `env.shift_pending`，
+  切方案/多引擎不再串状态。
+- Shift 松开时作废记账：桌面端单击 Shift 切中英后，第一个字母不再被吞成大写直出
+  （`is_shift_key` 同时兼容 `Shift+Release+Shift_L`、`Release+Shift_L` 等写法）。
+- 新增 `tools/test_shift_upper.lua`（35 项断言：三种送键方式、单击切中英、
+  组合中/西文态放行、Ctrl/Alt/Super 组合键、按引擎隔离），已并入完整回归。
+
 ## v0.3.28（2026-11-23）
 
 本版只修输入统计的读数（`//1`…`//4` 面板与生词本），不改输入行为与候选。
