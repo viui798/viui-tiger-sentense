@@ -622,6 +622,124 @@ local function rebuild_lexicon(limit)
     lexicon_state.lengths = index.lengths
     lexicon_state.max_code_len = index.max_code_len
     lexicon_state.proper_code_prefixes = index.proper_code_prefixes
+    lexicon_state.rare_codes_count = 0
+    lexicon_state.rare_entries_count = 0
+    -- 全字集模式下按需挂载生僻字分页索引（models/tiger_rare.{idx,dat,pool}）：
+    -- 仅在 characters.mode == "full" 且非拼音覆盖实例时启用，常用字集模式零开销。
+    if characters.mode == "full" and data_file_override == nil then
+        local rare_handle
+        for _, directory in ipairs(data_directories()) do
+            local idx_path = directory .. "/models/tiger_rare.idx"
+            local cached = lexicon_state._rare_index_by_path and lexicon_state._rare_index_by_path[idx_path]
+            if cached ~= nil then
+                if cached then rare_handle = cached; break end
+            else
+                local dat_path = directory .. "/models/tiger_rare.dat"
+                local pool_path = directory .. "/models/tiger_rare.pool"
+                local ok_mod, paged_mod = pcall(require, "tiger_sentence_pinyin_index")
+                local opened = ok_mod and paged_mod and paged_mod.open(idx_path, dat_path, pool_path) or false
+                lexicon_state._rare_index_by_path = lexicon_state._rare_index_by_path or {}
+                lexicon_state._rare_index_by_path[idx_path] = opened
+                if opened then rare_handle = opened; break end
+            end
+        end
+        if rare_handle then
+            local base_codes = index.codes
+            local base_prefixes = index.proper_code_prefixes
+            local overlay_codes = {}
+            local rare_cache, rare_count = {}, 0
+            local function lookup_merged(code)
+                local ov = overlay_codes[code]
+                if ov ~= nil then return ov or nil end
+                local hit = rare_cache[code]
+                if hit ~= nil then return hit or nil end
+                local base = base_codes[code]
+                local raw = rare_handle.lookup(code)
+                local result
+                if not raw then
+                    result = base or false
+                elseif not base then
+                    local merged = {}
+                    for i = 1, #raw do
+                        local entry = raw[i]
+                        merged[i] = {
+                            t = entry.t,
+                            r = i,
+                            user = false,
+                            abbrev = entry.abbrev,
+                            optimal_single = entry.optimal,
+                            whole_single_reward_eligible = true,
+                            primary_single = entry.primary,
+                        }
+                    end
+                    result = merged
+                else
+                    local merged, seen, max_rank = {}, {}, 0
+                    for i = 1, #base do
+                        local e = base[i]
+                        merged[i] = e
+                        seen[e.t] = true
+                        if not e.user and e.r and e.r > max_rank then max_rank = e.r end
+                    end
+                    local rank = max_rank
+                    for i = 1, #raw do
+                        local entry = raw[i]
+                        if not seen[entry.t] then
+                            seen[entry.t] = true
+                            rank = rank + 1
+                            merged[#merged + 1] = {
+                                t = entry.t,
+                                r = rank,
+                                user = false,
+                                abbrev = entry.abbrev,
+                                optimal_single = entry.optimal,
+                                whole_single_reward_eligible = true,
+                                primary_single = entry.primary,
+                            }
+                        end
+                    end
+                    result = merged
+                end
+                rare_cache[code] = result
+                rare_count = rare_count + 1
+                if rare_count > 4096 then rare_cache, rare_count = {}, 0 end
+                return result or nil
+            end
+            lexicon_state.codes = setmetatable({}, {
+                __index = function(_, code) return lookup_merged(code) end,
+                __newindex = function(_, code, value)
+                    if value == nil then
+                        overlay_codes[code] = nil
+                    else
+                        overlay_codes[code] = value
+                    end
+                    rare_cache[code] = nil
+                end,
+            })
+            lexicon_state.proper_code_prefixes = setmetatable({}, {
+                __index = function(_, tail)
+                    if base_prefixes[tail] then return true end
+                    return rare_handle.has_prefix(tail) or nil
+                end,
+            })
+            -- 合并长度集合（防将来有 >4 码生僻字）
+            local len_set = {}
+            local merged_lengths = {}
+            for _, l in ipairs(index.lengths) do
+                if not len_set[l] then len_set[l] = true; merged_lengths[#merged_lengths + 1] = l end
+            end
+            for _, l in ipairs(rare_handle.lengths or {}) do
+                if not len_set[l] then len_set[l] = true; merged_lengths[#merged_lengths + 1] = l end
+            end
+            table.sort(merged_lengths)
+            lexicon_state.lengths = merged_lengths
+            if rare_handle.max_code_len and rare_handle.max_code_len > lexicon_state.max_code_len then
+                lexicon_state.max_code_len = rare_handle.max_code_len
+            end
+            lexicon_state.rare_codes_count = rare_handle.code_count or 0
+            lexicon_state.rare_entries_count = rare_handle.entry_count or 0
+        end
+    end
     lexicon_state.character_ranks = character_ranks
     lexicon_state.ranks_count = ranks_count
     lexicon_state.unknown_character_rank = ranks_count > 0 and ranks_count + 1 or 20001
@@ -3713,6 +3831,47 @@ local function input_caret(context)
     return math.max(0, math.min(length, math.floor(caret)))
 end
 
+-- 提前上屏 / buffered 提交绕过 filters 管线；开启繁体档时复用原生 C++ OpenCC 转换，
+-- 使用全局表以不占用主 chunk 的 200 local 上限。
+early_opencc_state = early_opencc_state or {
+    instances = {},
+    configs = {
+        s2t = "ts_s2t.json",
+        s2hk = "ts_s2hk.json",
+        s2tw = "ts_s2tw.json",
+    },
+    order = { "s2t", "s2hk", "s2tw" },
+}
+function early_opencc_state.convert(context, text)
+    if not text or text == "" or not context or type(context.get_option) ~= "function" then
+        return text
+    end
+    local cfg
+    for _, opt in ipairs(early_opencc_state.order) do
+        if context:get_option(opt) then
+            cfg = early_opencc_state.configs[opt]
+            break
+        end
+    end
+    if not cfg then return text end
+    local inst = early_opencc_state.instances[cfg]
+    if inst == nil then
+        if type(Opencc) == "function" then
+            local ok, obj = pcall(Opencc, cfg)
+            inst = (ok and obj) or false
+        else
+            inst = false
+        end
+        early_opencc_state.instances[cfg] = inst
+    end
+    if not inst then return text end
+    local ok, converted = pcall(function() return inst:convert(text) end)
+    if ok and type(converted) == "string" and converted ~= "" then
+        return converted
+    end
+    return text
+end
+
 local function submit_early(env, state, selected, commit)
     local context = env.engine.context
     if context:get_option("tiger_sentence_early_commit_to_preedit") or (state.buffered_text or "") ~= "" then
@@ -3723,7 +3882,7 @@ local function submit_early(env, state, selected, commit)
             boundaries=tostring(#state.committed_raw)..","..tostring(#state.committed_text)..";"}}
         save_sentence_state(context, state, env)
     else
-        env.engine:commit_text(commit)
+        env.engine:commit_text(early_opencc_state.convert(context, commit))
         learning_submit(env, selected, commit, commit)
     end
 end
@@ -4560,7 +4719,7 @@ local function processor(key_event, env)
     end
     if repr == "Return" or repr == "KP_Enter" then
         learned.pending, learned.baseline = {}, nil
-        env.engine:commit_text(state.buffered_text .. live_input(context))
+        env.engine:commit_text(early_opencc_state.convert(context, state.buffered_text) .. live_input(context))
         context:clear()
         reset_sentence_state(context, env)
         return 1
@@ -5057,6 +5216,7 @@ M.set_strict_abbreviation = function(enabled)
 end
 -- 混输原型：临时把外挂词条并入当前码表解码，结束后还原（不污染虎码词库）。
 M.decode_with_overlay = function(raw, overlay, reset, short_positions)
+    ensure_lexicon(nil)
     if not overlay or not next(overlay) then
         return decode(raw, false, "", nil)
     end

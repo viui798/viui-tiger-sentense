@@ -32,7 +32,7 @@ KEY_LEN = 24
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", default=str(REPO / "pinyin.qp.codes.txt"))
+    parser.add_argument("--source", default=str(REPO / "dicts" / "pinyin.qp.codes.txt"))
     parser.add_argument("--out-dir", default=str(REPO / "models"))
     parser.add_argument("--prefix", default="pinyin.codes",
                         help="输出文件名前缀（默认 pinyin.codes；双拼表用 pinyin.<scheme>）")

@@ -39,7 +39,7 @@ def temporary_tree():
 def isolated_sources(destination):
     shutil.copytree(PACK / "lua", destination / "lua")
     (destination / "tools").mkdir()
-    for name in ("test_tiger_sentence_incremental.lua", "test_rime_contract.lua", "test_sentence_safety.lua", "test_sentence_learning.lua", "test_adaptive_learning.lua", "test_review_regressions.lua", "test_ngram_reader.lua", "test_memory.lua", "test_lexical_prior.lua", "test_whole_single_reward.lua", "test_allocation.lua", "test_key_correction_reuse.lua", "test_early_evidence_gate.lua", "test_empty_commit_correction_off.lua", "test_correction_levels.lua", "test_key_correction_gap.lua", "test_pinyin_engine.lua", "test_tiger_mixed.lua", "test_sentence_dispatch.lua", "test_input_statistics.lua", "test_shift_upper.lua"):
+    for name in ("test_tiger_sentence_incremental.lua", "test_rime_contract.lua", "test_sentence_safety.lua", "test_sentence_learning.lua", "test_adaptive_learning.lua", "test_review_regressions.lua", "test_ngram_reader.lua", "test_memory.lua", "test_lexical_prior.lua", "test_whole_single_reward.lua", "test_allocation.lua", "test_key_correction_reuse.lua", "test_early_evidence_gate.lua", "test_empty_commit_correction_off.lua", "test_correction_levels.lua", "test_key_correction_gap.lua", "test_pinyin_engine.lua", "test_tiger_mixed.lua", "test_sentence_dispatch.lua", "test_input_statistics.lua", "test_full_charset_rare.lua"):
         source = (ROOT / "tools" / name).read_text(encoding="utf-8")
         # Run the shared suite in the public mirror layout, without copying
         # unrelated TigerClaw tools or any live configuration/model files.
@@ -50,9 +50,17 @@ def isolated_sources(destination):
     for pattern in ("*.txt", "*.yaml", "rime.lua"):
         for path in PACK.glob(pattern):
             shutil.copy2(path, destination / path.name)
+    (destination / "dicts").mkdir()
+    qp_codes = PACK / "dicts/pinyin.qp.codes.txt"
+    if qp_codes.exists():
+        shutil.copy2(qp_codes, destination / "dicts/pinyin.qp.codes.txt")
     (destination / "models").mkdir()
     shutil.copy2(PACK / "models/tiger_sentence.lexical.bin",
                  destination / "models/tiger_sentence.lexical.bin")
+    for ext in ("idx", "dat", "pool"):
+        rare_file = PACK / f"models/tiger_rare.{ext}"
+        if rare_file.exists():
+            shutil.copy2(rare_file, destination / f"models/tiger_rare.{ext}")
     (destination / "tools/test_high_freq_limit.lua").write_text((ROOT / "tools/test_high_freq_limit.lua").read_text().replace("", ""))
     (destination / "tools/test_backspace.lua").write_text((ROOT / "tools/test_backspace.lua").read_text().replace("", ""))
 
@@ -233,7 +241,7 @@ def main():
     lua = str(Path(lua).resolve())
     with temporary_tree() as root:
         isolated_sources(root)
-        for script in ("test_tiger_sentence_incremental.lua", "test_rime_contract.lua", "test_sentence_safety.lua", "test_sentence_learning.lua", "test_adaptive_learning.lua", "test_review_regressions.lua", "test_ngram_reader.lua", "test_memory.lua", "test_lexical_prior.lua", "test_whole_single_reward.lua", "test_allocation.lua", "test_key_correction_reuse.lua", "test_early_evidence_gate.lua", "test_empty_commit_correction_off.lua", "test_correction_levels.lua", "test_key_correction_gap.lua", "test_pinyin_engine.lua", "test_tiger_mixed.lua", "test_sentence_dispatch.lua", "test_input_statistics.lua", "test_shift_upper.lua"):
+        for script in ("test_tiger_sentence_incremental.lua", "test_rime_contract.lua", "test_sentence_safety.lua", "test_sentence_learning.lua", "test_adaptive_learning.lua", "test_review_regressions.lua", "test_ngram_reader.lua", "test_memory.lua", "test_lexical_prior.lua", "test_whole_single_reward.lua", "test_allocation.lua", "test_key_correction_reuse.lua", "test_early_evidence_gate.lua", "test_empty_commit_correction_off.lua", "test_correction_levels.lua", "test_key_correction_gap.lua", "test_pinyin_engine.lua", "test_tiger_mixed.lua", "test_sentence_dispatch.lua", "test_input_statistics.lua", "test_full_charset_rare.lua"):
             result = execute(lua, root, script)
             print(result.stdout, end="", flush=True)
             result.check_returncode()

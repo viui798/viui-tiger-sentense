@@ -32,31 +32,39 @@ lua_unicode_display_filter = require("unicode_display")  -- unicode显示滤镜
     end
 ]]
     
-local function C2U(char)
-    local unicode_d = utf8.codepoint(char)
-    local unicode_h = string.format('%x', unicode_d)
-    --DEBUG
---    sm("C2U char="..char)
---    sm("C2U d="..unicode_d)
---    sm("C2U h="..unicode_h)
-    return unicode_h
+local utf8_len = utf8.len
+local utf8_codepoint = utf8.codepoint
+local string_format = string.format
+
+local function annotate(cand)
+    local char = cand.text
+    if char and utf8_len(char) == 1 then
+        cand:get_genuine().comment = (cand.comment or "") .. "[U+" .. string_format('%x', utf8_codepoint(char)) .. "]"
+    end
+end
+
+local function tags_match(seg, env)
+    local context = env.engine.context
+    return context:get_option("udpf_switch") == true and #(context.input or "") >= 1
 end
 
 local function unicode_display_filter(input, env)
     local context = env.engine.context
-    local input_text = context.input
-    local udpf_switch = context:get_option("udpf_switch")
+    local active = context:get_option("udpf_switch") and #(context.input or "") >= 1
+    if not active then
+        for cand in input:iter() do
+            yield(cand)
+        end
+        return
+    end
     for cand in input:iter() do
-        if #input_text >= 1 and udpf_switch then
-            local char = cand.text
-            if utf8.len(char) == 1 then
-                local unicode_h = C2U(char)
-                --yield(Candidate(input_text, cand.start, cand._end, cand.text, cand.comment.."["..unicode_h.."]"))    --DEL
-                cand:get_genuine().comment = cand.comment.."[U+"..unicode_h.."]"
-            end  --if
-        end  --if
+        annotate(cand)
         yield(cand)
-    end  --for
+    end
 end
 
-return unicode_display_filter
+return {
+    func = unicode_display_filter,
+    tags_match = tags_match,
+    annotate = annotate,
+}

@@ -327,7 +327,7 @@ def main():
                 seen += len(entries) - before
                 wi_count += len(entries) - before
 
-    out_path = os.path.join(REPO, "pinyin.qp.codes.txt")
+    out_path = os.path.join(REPO, "dicts", "pinyin.qp.codes.txt")
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("# 拼音反查引擎码表（tools/export_pinyin_tables.py 生成，勿手改）\n"
                 f"# 全拼无调音节(每音节top{CHAR_CAP}) + 辅助码 + 简拼首字母 "

@@ -63,7 +63,7 @@ local function ensure_instance()
         "tiger_sentence.lua"
     local engine = dofile(main_path)
     engine.set_data_file_override({
-        ["tiger_sentence.codes.txt"] = "pinyin.qp.codes.txt",
+        ["tiger_sentence.codes.txt"] = "dicts/pinyin.qp.codes.txt",
         ["tiger_sentence.char_ranks.txt"] = false,
         ["tiger_sentence.full_code_whitelist.txt"] = false,
         ["tiger_sentence.supplement.txt"] = false,

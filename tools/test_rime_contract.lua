@@ -170,13 +170,15 @@ do
         "inline_english recognizer pattern is still registered")
     check(content:find("- ascii_composer", 1, true) == nil,
         "standard ascii_composer should not be registered (upstream uses the lua wrapper)")
-    check(content:find("- lua_processor@*shift_upper", 1, true) ~= nil,
-        "shift_upper processor is not registered")
+    check(content:find("- lua_processor@*shift_upper", 1, true) == nil,
+        "shift_upper lua processor should be replaced by pure Rime uppercase disable")
+    check(content:find('uppercase: ""', 1, true) ~= nil,
+        "recognizer/patterns/uppercase should be disabled in tiger_sentence")
     local rime_lua = assert(io.open(repo .. "/rime.lua", "rb"))
     local rime_content = rime_lua:read("*a")
     rime_lua:close()
-    check(rime_content:find("shift_upper", 1, true) ~= nil,
-        "shift_upper is not exported from rime.lua")
+    check(rime_content:find("shift_upper", 1, true) == nil,
+        "shift_upper should not be exported from rime.lua")
     for _, name in ipairs({"tiger", "tigress"}) do
         local schema_file = assert(io.open(repo .. "/" .. name .. ".schema.yaml", "rb"))
         local schema_content = schema_file:read("*a")
@@ -268,7 +270,7 @@ do
     -- 新增文件在位（tools/export_pinyin_tables.py 是开发工具，不在回归临时树，
     -- 由发布流程单独验证）
     for _, name in ipairs({"lua/tiger_sentence_pinyin.lua", "lua/pinyin_keymaps.lua",
-                           "pinyin.qp.codes.txt"}) do
+                           "dicts/pinyin.qp.codes.txt"}) do
         local f = io.open(repo .. "/" .. name, "rb")
         check(f ~= nil, name .. " is missing")
         if f then f:close() end

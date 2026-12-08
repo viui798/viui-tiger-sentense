@@ -2,18 +2,44 @@
 
 本文件记录「芝士虎整」方案包的主要更新。虎整句方案版本见 `tiger_sentence.schema.yaml` 中 `schema.version`（当前 `1.6.20261030.1`，基于上游 `1.6.20261030.1` / `e86ceeb` 发布）。
 
-## 未发布
+## v0.3.29（2026-12-08）
 
-### 修复 Shift 大写直出与中英切换的冲突
+本版聚焦「真·全字集支持」「全链路性能优化」与「仓库瘦身」，所有现有输入功能保持不变。
 
-`lua/shift_upper.lua`：
+### 虎整句真·全字集分页索引与混输修复
 
-- 裸 Shift 的记账从模块级 `M.shift_pending` 改为按引擎隔离的 `env.shift_pending`，
-  切方案/多引擎不再串状态。
-- Shift 松开时作废记账：桌面端单击 Shift 切中英后，第一个字母不再被吞成大写直出
-  （`is_shift_key` 同时兼容 `Shift+Release+Shift_L`、`Release+Shift_L` 等写法）。
-- 新增 `tools/test_shift_upper.lua`（35 项断言：三种送键方式、单击切中英、
-  组合中/西文态放行、Ctrl/Alt/Super 组合键、按引擎隔离），已并入完整回归。
+- **真·全字集按需分页索引**（`models/tiger_rare.{idx,dat,pool}`，总计 3.24 MiB）：
+  - 新增 `tools/build_tiger_rare_index.py`，从 `tiger_full.dict.yaml` 提取非 `tiger_sentence.common_characters.txt` 且非原 `tiger_sentence.codes.txt` 的 102,333 条编码（93,667 个生僻字），复用 `PCOD0001` 分页索引格式。
+  - `lua/tiger_sentence.lua` 仅在切到「全字集」时通过 metatable 按需叠加生僻字索引（常用字集零开销，全字集仅增约 115 KiB 内存，0 个新增顶层 `local`）。
+  - 新增 `tools/test_full_charset_rare.lua`（18 项断言），已并入完整回归。
+- **修复全字集下「反查 + 虎码混输」失效**：
+  - `lua/tiger_mixed.lua` 将 3 字母合成码更换为 12 个在 10 万字全字集下也无冲突的码位并加动态空码兜底；
+  - `lua/tiger_sentence.lua` 在 `decode_with_overlay` 开头先行 `ensure_lexicon(nil)`，全字集代理表拆出独立 `overlay_codes` 优先层。
+
+### 性能全面优化（五阶模型 + Lua 管线精简 + 原生 OpenCC 简繁）
+
+- **五阶模型 reader 提速**：更新 `lua/tiger_sentence_fivegram.lua`（`encoded_ids` 缓存、`block_offsets` 页内二分查找、IO 计数）与 `lua/tiger_sentence_ngram.lua`（透传性能计数器），冷缓存提速约 27%、热缓存提速约 47%，分数零差异。
+- **虎整句 `lua_filter` 7→2（常态全关实际仅 1 个运行）**：
+  - 新增统一辅助滤镜 `lua/tiger_sentence_aux_filter.lua`，合并拆字 / U区 / U编并实现 `tags_match` 短路（全关且非反查时 C++ 层直接跳过，零 `LuaTranslation` 与 GC 触发）；
+  - 为 `lua/chaifen.lua`、`lua/charset_comment_filter.lua`、`lua/unicode_display.lua` 补齐 `tags_match`，虎单/虎词同步受益；
+  - 移除虎整句中空转的 `lua_filter@*db`（虎单/虎词保留）。
+- **U 区提示算法提速百倍级**：重写 `lua/charset_comment_filter.lua`，删去 170 行死代码，改为基本区 O(1) 首判 + 排序数组二分查找 + 零闭包分配（实测 `0.288 μs/次`）。
+- **三方案简繁四档切回原生 C++ OpenCC（`.ocd2`）**：
+  - 新增 `tools/build_opencc_s2t.py`，将 `lua/data/` 简繁表预编译为 `opencc/ts_*.ocd2` 与 `opencc/ts_s2t/s2hk/s2tw.json`；
+  - 虎单、虎词、虎整句全部改用原生 `simplifier@s2t/s2hk/s2tw` 替换重型 `super_replacer` + `charset_filter`；
+  - 修复虎整句繁体模式下「提前上屏 / 空码顶屏 / 回车提交 `buffered_text` 绕过滤镜导致上屏简体」问题（`lua/tiger_sentence.lua` 新增 `early_opencc_state` 懒加载原生 C++ `Opencc` 转换，简体态零开销）。
+- **虎整句 `lua_processor` 9→4**：新增 `lua/tiger_sentence_proc_dispatch.lua`，将 `recognizer` 前 5 个、后 2 个轻量辅助处理器合并为 `tiger_sentence_pre_processor` / `tiger_sentence_post_processor`，每键减少 5 次 FFI 往返。
+- **纯 Rime 实现 Shift 大写直出**：在三方案 `recognizer/patterns` 添加 `uppercase: ""` 替代 `lua/shift_upper.lua`，彻底消除单击 Shift 切中英与 Shift+字母大写的冲突，同时删除 `lua/shift_upper.lua` 及 `tools/test_shift_upper.lua`。
+
+### 仓库瘦身与目录归档
+
+- 清理旧版万象词库（`dicts/*.pro.dict.yaml`、`dicts/cuoyin.dict.yaml`、`zuci/`、`wanxiang_pro*`、`wanxiang_algebra.yaml`，仓库瘦身约 100 MiB）与残留临时文件。
+- 6 个根目录上游文档/元数据归档至 `docs/upstream/`（不进发行包）；3 个反查源文本 `pinyin.{qp,flypy,zrm}.codes.txt` 统一收口至 `dicts/` 并同步全部运行时/工具路径。
+
+### 验证
+
+- `python3 tools/run_regressions.py --lua lua --negative-control` 全绿通过（契约 `21 cases / 133 checks`、全字集生僻字 `18 checks`、反查 `55 checks`、混输 `9 checks`、33 项负向控制锚点全部检出）。
+- 三方案（虎单 / 虎词 / 虎整句）均已通过 `rime_deployer --build` 编译校验与鼠须管实机部署验收。
 
 ## v0.3.28（2026-11-23）
 

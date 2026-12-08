@@ -52,7 +52,7 @@ def main():
 
     units = load_units(scheme)
     key_of = canonical_map(units)
-    out_path = Path(args.out) if args.out else REPO / f"pinyin.{scheme}.codes.txt"
+    out_path = Path(args.out) if args.out else REPO / "dicts" / f"pinyin.{scheme}.codes.txt"
 
     rows = {}
     skipped = 0

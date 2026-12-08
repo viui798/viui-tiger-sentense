@@ -1,0 +1,51 @@
+{
+  "name": "Tiger Sentence Simplified to Taiwan Traditional",
+  "segmentation": {
+    "type": "mmseg",
+    "dict": {
+      "type": "group",
+      "dicts": [
+        {
+          "type": "ocd2",
+          "file": "ts_STPhrases.ocd2"
+        },
+        {
+          "type": "ocd2",
+          "file": "ts_STCharacters.ocd2"
+        }
+      ]
+    }
+  },
+  "conversion_chain": [
+    {
+      "dict": {
+        "type": "group",
+        "dicts": [
+          {
+            "type": "ocd2",
+            "file": "ts_STPhrases.ocd2"
+          },
+          {
+            "type": "ocd2",
+            "file": "ts_STCharacters.ocd2"
+          }
+        ]
+      }
+    },
+    {
+      "dict": {
+        "type": "group",
+        "dicts": [
+          {
+            "type": "ocd2",
+            "file": "ts_TWVariantsPhrases.ocd2"
+          },
+          {
+            "type": "ocd2",
+            "file": "ts_TWVariants.ocd2"
+          }
+        ]
+      }
+    }
+  ]
+}

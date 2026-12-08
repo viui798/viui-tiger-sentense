@@ -123,7 +123,7 @@ local function parse_bucket(data, p)
     }
 end
 
-function M.load(path, limits)
+function M.load(path, limits, performance)
     local file = assert(io.open(path,"rb"), "cannot open fivegram: "..path)
     local ok, result = pcall(function()
         local actual = assert(file:seek("end"))
@@ -152,6 +152,13 @@ function M.load(path, limits)
         end
         assert(p-1 == #vocab_raw, "invalid TCSKNM03 vocabulary")
 
+        local encoded_ids = {}
+        local function encoded_id(id)
+            local value = encoded_ids[id]
+            if not value then value = id_bytes(id); encoded_ids[id] = value end
+            return value
+        end
+
         local index_limit=(limits and limits.index_pages) or 64
         local page_limit=(limits and limits.page_bytes) or 8*1024*1024
         local index_cache=cache_new(index_limit)
@@ -159,7 +166,9 @@ function M.load(path, limits)
         local step_limit=(limits and limits.logp_entries) or 32768
         local contexts,steps=cache_new(context_limit),cache_new(step_limit)
         local diagnostics=false
-        local counters={step_hits=0,step_misses=0,context_hits=0,context_misses=0}
+        local counters={step_hits=0,step_misses=0,context_hits=0,context_misses=0,
+            page_hits=0,page_misses=0,page_bytes=0,index_hits=0,index_misses=0,index_bytes=0}
+        local block_offsets={}
         local pages={values={}, keys={}, sizes={}, next=1, bytes=0, limit=page_limit, slots=math.max(8,index_limit*4)}
 
         local function page_put(key,value)
@@ -167,6 +176,7 @@ function M.load(path, limits)
                 local old=pages.keys[pages.next]
                 if not old then break end
                 pages.values[old]=nil
+                block_offsets[old]=nil
                 pages.bytes=pages.bytes-(pages.sizes[old] or 0)
                 pages.sizes[old]=nil
                 pages.keys[pages.next]=nil
@@ -175,6 +185,7 @@ function M.load(path, limits)
             local old=pages.keys[pages.next]
             if old then
                 pages.values[old]=nil
+                block_offsets[old]=nil
                 pages.bytes=pages.bytes-(pages.sizes[old] or 0)
                 pages.sizes[old]=nil
             end
@@ -186,25 +197,20 @@ function M.load(path, limits)
         local function get_index(order,bucket,meta)
             local key=order*256+bucket
             local data=index_cache.values[key]
-            if data then return data end
+            if data then
+                if diagnostics then counters.index_hits=counters.index_hits+1 end
+                return data
+            end
             data=meta.index_count>0 and read_at(file,meta.index_offset,meta.index_count*INDEX_ENTRY_SIZE) or ""
+            counters.index_misses=counters.index_misses+1
+            counters.index_bytes=counters.index_bytes+#data
             return cache_put(index_cache,key,data)
         end
 
-        local function compare_index(data, entry, history, start, context_len)
-            local p=entry*INDEX_ENTRY_SIZE+1
+        local function compare_context(data, p, ids, context_len)
             for i=0,context_len-1 do
                 local a=u16(data,p+i*2)
-                local b=history_id(history,start+i)
-                if a<b then return -1 elseif a>b then return 1 end
-            end
-            return 0
-        end
-
-        local function compare_block(data,p,history,start,context_len)
-            for i=0,context_len-1 do
-                local a=u16(data,p+i*2)
-                local b=history_id(history,start+i)
+                local b=ids[i+1]
                 if a<b then return -1 elseif a>b then return 1 end
             end
             return 0
@@ -212,7 +218,15 @@ function M.load(path, limits)
 
         local function get_page(key,offset,length)
             local data=pages.values[key]
-            if not data then data=page_put(key,read_at(file,offset,length)) end
+            if not data then
+                data=page_put(key,read_at(file,offset,length))
+                counters.page_misses=counters.page_misses+1
+                counters.page_bytes=counters.page_bytes+#data
+                if performance then
+                    performance.page_misses=performance.page_misses+1
+                    performance.page_bytes=performance.page_bytes+#data
+                end
+            elseif diagnostics then counters.page_hits=counters.page_hits+1 end
             return data
         end
 
@@ -242,6 +256,8 @@ function M.load(path, limits)
             end
             if diagnostics then counters.context_misses=counters.context_misses+1 end
             local first=history_id(history,start)
+            local ids={first}
+            for i=2,context_len do ids[i]=history_id(history,start+i-1) end
             local bucket=first%256
             local meta=directories[order][bucket]
             if not meta or meta.block_count==0 or meta.index_count==0 then
@@ -251,7 +267,7 @@ function M.load(path, limits)
             local low,high=0,meta.index_count
             while low<high do
                 local mid=math.floor((low+high)/2)
-                if compare_index(index,mid,history,start,context_len)<=0 then low=mid+1 else high=mid end
+                if compare_context(index,mid*INDEX_ENTRY_SIZE+1,ids,context_len)<=0 then low=mid+1 else high=mid end
             end
             if low==0 then cache_put(contexts,context_key,false); return nil,0.0,false end
             local entry=low-1
@@ -261,23 +277,33 @@ function M.load(path, limits)
             if entry+1<meta.index_count then finish=u64(index,ip+INDEX_ENTRY_SIZE+8) end
             local page_key=order..":"..bucket..":"..entry
             local data=get_page(page_key,offset,finish-offset)
-            local pos=1
             local block_header=context_len*2+qbytes+2
-            while pos<=#data do
-                local compared=compare_block(data,pos,history,start,context_len)
+            -- Variable-length blocks need an offset index for binary search.
+            -- It belongs to the cached page and is discarded with that page.
+            local offsets=block_offsets[page_key]
+            if not offsets then
+                offsets={}
+                local pos=1
+                while pos<=#data do
+                    offsets[#offsets+1]=pos
+                    pos=pos+block_header+u16(data,pos+context_len*2+qbytes)*successor_bytes
+                end
+                block_offsets[page_key]=offsets
+            end
+            low,high=1,#offsets+1
+            while low<high do
+                local mid=math.floor((low+high)/2)
+                if compare_context(data,offsets[mid],ids,context_len)<0 then low=mid+1 else high=mid end
+            end
+            local pos=offsets[low]
+            if pos and compare_context(data,pos,ids,context_len)==0 then
                 local bowq=read_q(data,pos+context_len*2)
                 local count=u16(data,pos+context_len*2+qbytes)
                 local successors=pos+block_header
-                if compared==0 then
-                    local located={key=page_key,offset=offset,length=finish-offset,
-                        successors=successors,count=count,bow=decode_backoff(bowq,header.quant[order-1])}
-                    cache_put(contexts,context_key,located)
-                    return successor(located,data,target,order)
-                elseif compared>0 then
-                    cache_put(contexts,context_key,false)
-                    return nil,0.0,false
-                end
-                pos=successors+count*successor_bytes
+                local located={key=page_key,offset=offset,length=finish-offset,
+                    successors=successors,count=count,bow=decode_backoff(bowq,header.quant[order-1])}
+                cache_put(contexts,context_key,located)
+                return successor(located,data,target,order)
             end
             cache_put(contexts,context_key,false)
             return nil,0.0,false
@@ -307,11 +333,11 @@ function M.load(path, limits)
             assert(file,"closed TCSKNM03")
             local id=token_id(target) or header.unknown
             local history
-            if count<=1 then history=id_bytes(lm1)
-            elseif count==2 then history=id_bytes(lm2)..id_bytes(lm1)
-            elseif count==3 then history=id_bytes(lm3)..id_bytes(lm2)..id_bytes(lm1)
-            else history=id_bytes(lm4)..id_bytes(lm3)..id_bytes(lm2)..id_bytes(lm1) end
-            local key=history..id_bytes(id)
+            if count<=1 then history=encoded_id(lm1)
+            elseif count==2 then history=encoded_id(lm2)..encoded_id(lm1)
+            elseif count==3 then history=encoded_id(lm3)..encoded_id(lm2)..encoded_id(lm1)
+            else history=encoded_id(lm4)..encoded_id(lm3)..encoded_id(lm2)..encoded_id(lm1) end
+            local key=history..encoded_id(id)
             local score=steps.values[key]
             if score==nil then
                 if diagnostics then counters.step_misses=counters.step_misses+1 end
@@ -331,7 +357,7 @@ function M.load(path, limits)
         function model.has_observed_bigram(previous,target)
             local left=token_id(previous); local right=token_id(target)
             if left==nil or right==nil then return false end
-            local history=id_bytes(left)
+            local history=encoded_id(left)
             local _,_,observed=lookup(2,history,1,right)
             return observed
         end
@@ -342,12 +368,16 @@ function M.load(path, limits)
             context_limit=values.context_entries or context_limit
             step_limit=values.logp_entries or step_limit
             contexts,steps=cache_new(context_limit),cache_new(step_limit)
+            block_offsets={}
             pages={values={},keys={},sizes={},next=1,bytes=0,limit=page_limit,slots=math.max(8,(values.index_pages or index_limit)*4)}
         end
         function model.cache_status()
             local entries=0
             for _ in pairs(pages.values) do entries=entries+1 end
+            local offset_entries=0
+            for _,offsets in pairs(block_offsets) do offset_entries=offset_entries+#offsets end
             return {page_bytes=pages.bytes,page_limit=pages.limit,page_entries=entries,index_cache_limit=index_cache.limit,
+                block_offset_entries=offset_entries,
                 context_entries=contexts.count,context_limit=contexts.limit,
                 step_entries=steps.count,step_limit=steps.limit}
         end
@@ -358,6 +388,8 @@ function M.load(path, limits)
         function model.trim_caches()
             index_cache=cache_new(index_cache.limit)
             contexts,steps=cache_new(context_limit),cache_new(step_limit)
+            block_offsets={}
+            encoded_ids={}
             pages={values={},keys={},sizes={},next=1,bytes=0,limit=page_limit,slots=pages.slots}
         end
         function model.close()

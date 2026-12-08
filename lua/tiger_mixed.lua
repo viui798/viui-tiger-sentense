@@ -128,13 +128,26 @@ function M.index_handle()
 end
 
 local function allocate_code(sentence, used)
-    -- 合成码用 3 字母且不是任何真实编码的前缀：3 码只能拆成 1+2 或 2+1，
-    -- 而 1 字母分段在整句里被禁止，所以不会像 4 码那样被拆成「考虑+考虑」抢候选。
-    local candidates = { "qac", "qai", "qaj", "qam", "qap", "qar" }
+    -- 合成码用 3 字母且不是任何真实编码（含全字集生僻字）的前缀：
+    -- 3 码只能拆成 1+2 或 2+1，而 1 字母分段在整句里被禁止，不会抢候选。
+    local candidates = {
+        "qba", "qcn", "qcw", "qcz", "qfx", "qfz",
+        "qgf", "qgs", "qgz", "qif", "qiq", "qjh",
+        "qac", "qai", "qaj", "qam", "qap", "qar",
+    }
     sentence.ensure_lexicon(nil)
     for _, code in ipairs(candidates) do
         if not (used and used[code]) and sentence.lexicon_probe(code) == nil then
             return code
+        end
+    end
+    -- 兜底：动态扫描 3 字母空码，避免未来词库扩充后再次撞码。
+    for b = 97, 122 do
+        for c = 97, 122 do
+            local code = "q" .. string.char(b, c)
+            if not (used and used[code]) and sentence.lexicon_probe(code) == nil then
+                return code
+            end
         end
     end
     return nil

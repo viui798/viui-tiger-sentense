@@ -24,10 +24,6 @@ tiger_sentence_dispatch = require("tiger_sentence_dispatch")
 
 input_statistics = require("input_statistics")
 
--- Shift 大写直出：中文态下 Shift+字母 → 直接上屏大写（见 lua/shift_upper.lua）
-shift_upper = require("shift_upper")
-
-
 -- 虎单：候选不足时 ; / ' 顶字（见 lua/tiger_symbol_select.lua）
 tiger_symbol_select = require("tiger_symbol_select")
 
@@ -47,3 +43,11 @@ yin_full = require("yin_full")
 
 -- 统计的链首计键处理器（见 lua/input_statistics_proc.lua）
 input_statistics_proc = require("input_statistics_proc")
+
+-- 虎整句统一辅助注释滤镜（合并 chaifen / charset_comment_filter / unicode_display，带 tags_match 短路）
+tiger_sentence_aux_filter = require("tiger_sentence_aux_filter")
+
+-- 虎整句辅助处理器分发器（recognizer 前 5 合 1、后 2 合 1，减少每键 FFI 往返）
+local tiger_sentence_proc_dispatch = require("tiger_sentence_proc_dispatch")
+tiger_sentence_pre_processor = tiger_sentence_proc_dispatch.pre
+tiger_sentence_post_processor = tiger_sentence_proc_dispatch.post

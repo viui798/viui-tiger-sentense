@@ -157,10 +157,16 @@ function ZH.func(input, env)
     end
 end
 
+function ZH.tags_match(seg, env)
+    ZH.init(env)
+    return env.chaifen_enabled == true
+end
+
 -- 对外暴露清理缓存接口（按需调用，比如词典更新后）
 return {
     CF = CF,
     ZH = ZH,
     func = ZH.func,
+    tags_match = ZH.tags_match,
     clear_char_cache = CF.clear_char_cache
 }

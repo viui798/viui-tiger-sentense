@@ -18,7 +18,7 @@ from pathlib import Path
 
 REPO = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
 SOURCE = REPO / "dicts/pinyin_reverse.dict.yaml"
-OUTPUT = REPO / "pinyin.qp.codes.txt"
+OUTPUT = REPO / "dicts" / "pinyin.qp.codes.txt"
 KEY_LEN = 24
 
 

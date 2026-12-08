@@ -73,7 +73,6 @@ engine:
     - lua_processor@*option_persist  # 辅助开关记忆：跨会话保存 pinyin/chaifen/emoji/U区/U编/音码/字集
     - lua_processor@tiger_zaoci_processor  # 加词模块：造词写入用户词库
     - lua_processor@*key_counter  # 击键计数（输入战报 4.2）
-    - lua_processor@*shift_upper  # 中文态 Shift+字母 → 直接上屏大写（手机端大写键）
     - ascii_composer
     - recognizer
     - lua_processor@*reverse_freq  # 短输入反查调频（记录选择次数，长句不参与）
@@ -129,8 +128,9 @@ engine:
     - simplifier@emoji_cn  #emoji滤镜
     - lua_filter@charset_comment_filter #Unicode字符集提示
     - lua_filter@lua_unicode_display_filter #Unicode字符显示
-    - lua_filter@*wanxiang.charset_filter  # 10.2：字符集联动（繁体字集开放）
-    - lua_filter@*wanxiang.super_replacer  # 10.2：简繁转换（四档，替代 OpenCC simplifier）
+    - simplifier@s2t   # 简→通繁（C++ OpenCC .ocd2）
+    - simplifier@s2hk  # 简→港繁（C++ OpenCC .ocd2）
+    - simplifier@s2tw  # 简→臺繁（C++ OpenCC .ocd2）
     - uniquifier #过滤重码
 
 speller:
@@ -218,6 +218,7 @@ tiger_zaoci:
 recognizer:
   import_preset: default
   patterns:
+    uppercase: ""  # 禁用默认大写英文引导，让 Shift+字母直接上屏大写而非进入编码区
     kf: "^;[a-z]?$"  # 快符
     punct: "^/(/[0-9A-Za-z]*|[0-9]{1,3}|[A-Za-z]+)$"  # 标点/符号菜单 + 统计指令
     # 三段分支：//1 //6xx1（统计，2026-07-18 版）｜/0~/9、/10、/001（符号菜单）｜/xh /rtj（符号/统计）
@@ -251,68 +252,30 @@ historyDM3:
   size: 1
   initial_quality: 999
 
-# ==================== 简繁转换（10.2 移植自万象虎 super_replacer）====================
+# ==================== 简繁转换（原生 C++ OpenCC .ocd2）====================
 # 开关：s2s 简体 / s2t 通繁 / s2hk 港繁 / s2tw 臺繁（radio 组，见 switches）
-# 实现：lua/wanxiang/super_replacer.lua（自研 OpenCC 替代品）+ 转换表 lua/data/
-# 流水线（chain: true）：
-#   简 --STCharacters/STPhrases--> 通繁 --HKVariants--> 港繁
-#                                  \----TWVariants--> 臺繁
-# 首次使用会按表文件特征在用户目录建 LevelDB 缓存 lua/replacer
-super_replacer:
-  db_name: lua/replacer
-  delimiter: "|"
-  comment_format: "〔%s〕"
-  chain: true
-  rules:
-    # 第一级：简 → 通繁（港繁/臺繁也先过这一级）
-    - option: [ s2t, s2hk, s2tw ]
-      mode: replace          # 直接替换候选文本
-      comment_mode: append   # 保留原候选注释
-      sentence: true         # 整句级替换
-      tags: [ abc ]
-      prefix: "_s2t_"
-      files:
-        - lua/data/STCharacters.txt
-        - lua/data/STPhrases.txt
-        - lua/data/STPhrases_GeneratedFromRegionalPhrases.txt
-    # 第二级：通繁 → 港繁
-    - option: s2hk
-      mode: replace
-      comment_mode: append
-      sentence: true
-      tags: [ abc ]
-      prefix: "_s2hk_"
-      files:
-        - lua/data/HKVariantsPhrases.txt
-        - lua/data/HKVariants.txt
-    # 第三级：通繁 → 臺繁
-    - option: s2tw
-      mode: replace
-      comment_mode: append
-      sentence: true
-      tags: [ abc ]
-      prefix: "_s2tw_"
-      files:
-        - lua/data/TWVariantsPhrases.txt
-        - lua/data/TWVariants.txt
+# 词表由 tools/build_opencc_s2t.py 从 lua/data/ 源表预编译为 opencc/ts_*.ocd2，
+# 默认简体（s2s）下三个 C++ simplifier 零开销透传，开启繁体时纯 C++ 转换。
+s2t:
+  option_name: s2t
+  opencc_config: ts_s2t.json
+  tips: none
+  tags:
+    - abc
 
-# 字符集联动（lua/wanxiang/charset_filter.lua）：
-# 开启某一档时把它对应的繁体字集一并开放，避免"转繁后缺字"。
-# 代码含义：a 通规汉字表 / f 通用繁体 / h 香港繁体 / t 台湾繁体（详见该 lua 注释）
-# 三档全关时本滤镜不做任何过滤。
-charset:
-  - option: s2t
-    base: fa
-    addlist: []
-    blacklist: []
-  - option: s2hk
-    base: ha
-    addlist: []
-    blacklist: []
-  - option: s2tw
-    base: ta
-    addlist: []
-    blacklist: []
+s2hk:
+  option_name: s2hk
+  opencc_config: ts_s2hk.json
+  tips: none
+  tags:
+    - abc
+
+s2tw:
+  option_name: s2tw
+  opencc_config: ts_s2tw.json
+  tips: none
+  tags:
+    - abc
 
 # 拼音滤镜开关
 pinyin:

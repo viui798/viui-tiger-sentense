@@ -20,7 +20,7 @@ function M.new(performance)
         local file=assert(io.open(path,"rb"),"cannot open fivegram: "..path)
         local magic=file:read(8);file:close()
         assert(magic=="TCSKNM03","unsupported sentence model; install the Q8 fivegram")
-        return fivegram.load(path,limits)
+        return fivegram.load(path,limits,performance)
     end
     function reader.try_load(limits)
         local failures={}

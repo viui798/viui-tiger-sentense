@@ -27,7 +27,7 @@ local MOCK_TABLE = table.concat({
 
 local original_open = io.open
 io.open = function(path, mode)
-    if path == repo .. "/pinyin.qp.codes.txt" then
+    if path == repo .. "/dicts/pinyin.qp.codes.txt" then
         return { read = function() return MOCK_TABLE end, close = function() end }
     end
     return original_open(path, mode)
@@ -203,8 +203,8 @@ engine.set_model_enabled = setter
 
 io.open = original_open
 
--- ---- 3. 真实码表冒烟（仓库根 pinyin.qp.codes.txt，无模型断言存在性） --------
-local real_file = io.open(repo .. "/pinyin.qp.codes.txt", "rb")
+-- ---- 3. 真实码表冒烟（dicts/pinyin.qp.codes.txt，无模型断言存在性） --------
+local real_file = io.open(repo .. "/dicts/pinyin.qp.codes.txt", "rb")
 if real_file then
     real_file:close()
     pinyin._reset_for_test()
