@@ -323,9 +323,9 @@ local charset = {
    ["[传统计算机符号]"] = { first = 0x1fb00, last = 0x1fbff },
    ["[标签]"] = { first = 0xe0000, last = 0xe007f },
    ["[变化选择器补充]"] = { first = 0xe0100, last = 0xe01ef },
-   ["[私用区补充A]"] = { first = 0xf0000, last = 0xffff },
+   ["[私用区补充A]"] = { first = 0xf0000, last = 0xfffff },
    ["[私用区补充B]"] = { first = 0x100000, last = 0x10ffff },
-   ["[Compat]"] = { first = 0x2F8000, last = 0x2FA1FF } }
+   ["[Compat]"] = { first = 0x2F800, last = 0x2FA1F } }
 
 -- 模块加载时将区块表整理为按 first 升序排列的数组，供二分查找（O(log N) 且零闭包分配）
 local sorted_blocks = {}

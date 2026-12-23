@@ -274,7 +274,12 @@ public:
       }
     });
   }
-  ~ClawProcessor() { confirmation.disconnect(); sessions.erase(c); }
+  ~ClawProcessor() {
+    confirmation.disconnect();
+    auto it = sessions.find(c);
+    if (it != sessions.end() && it->second == this)
+      sessions.erase(it);
+  }
   rime::ProcessResult ProcessKeyEvent(const rime::KeyEvent &e) override {
     using namespace rime;
     if (e.release())
@@ -311,11 +316,16 @@ public:
     }
     int k = e.keycode();
     if (!failed && supported(c, true) && !e.modifier() &&
-        c->caret_pos() == raw.size() && (raw == "s" || digit_spelling(raw))) {
-      if ((k >= '0' && k <= '9') || k == '.') {
+        c->caret_pos() == raw.size() && state.committedText().empty()) {
+      if (k >= '0' && k <= '9' && (digit_prefix(raw) || digit_spelling(raw))) {
         if (raw.size() >= 128)
           return kAccepted;
         return c->PushInput(char(k)) ? kAccepted : delegate();
+      }
+      if (k == '.' && digit_dot_allowed(raw)) {
+        if (raw.size() >= 128)
+          return kAccepted;
+        return c->PushInput('.') ? kAccepted : delegate();
       }
       if (k == 0xff08 && digit_spelling(raw))
         return c->PopInput(1) ? kAccepted : delegate();

@@ -91,14 +91,43 @@ struct Cache {
   const unsigned char *runtime;
 };
 
+inline bool readAll(int fd, char *buf, size_t n) {
+  size_t done = 0;
+  while (done < n) {
+    ssize_t r = read(fd, buf + done, n - done);
+    if (r > 0)
+      done += size_t(r);
+    else if (r < 0 && errno == EINTR)
+      continue;
+    else
+      return false;
+  }
+  return true;
+}
+
+inline bool writeAll(int fd, const char *buf, size_t n) {
+  size_t done = 0;
+  while (done < n) {
+    ssize_t w = write(fd, buf + done, n - done);
+    if (w > 0)
+      done += size_t(w);
+    else if (w < 0 && errno == EINTR)
+      continue;
+    else
+      return false;
+  }
+  return true;
+}
+
 inline bool readFile(int dir, const char *name, std::string &data, bool cache) {
-  File file{openat(dir, name, readFlags)};
+  const int flags = cache ? readFlags : (O_RDONLY | O_CLOEXEC);
+  File file{openat(dir, name, flags)};
   struct stat s{};
   if (fstat(file.fd, &s) || !S_ISREG(s.st_mode) || s.st_size <= 0 ||
       s.st_size > off_t(limit) || (cache && (!owned(s) || s.st_nlink != 1)))
     return false;
   data.resize(s.st_size);
-  return read(file.fd, data.data(), data.size()) == s.st_size;
+  return readAll(file.fd, data.data(), data.size());
 }
 
 inline Digest sign(const Cache &cache, const std::string &path,
@@ -136,9 +165,8 @@ inline void publish(int dir, const char *name, const std::string &data) {
   int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
   if (fd < 0)
     return;
-  auto written = write(fd, data.data(), data.size());
-  if (close(fd) || written != ssize_t(data.size()) ||
-      renameat(dir, tmp, dir, name))
+  bool ok = writeAll(fd, data.data(), data.size());
+  if (close(fd) || !ok || renameat(dir, tmp, dir, name))
     unlinkat(dir, tmp, 0);
 }
 
@@ -217,7 +245,9 @@ inline int openCache(lua_State *L) {
   }
   lua_setmetatable(L, -2);
   {
-    File user{open(root, readFlags | O_DIRECTORY)};
+    // 允许用户目录本身为符号链接（常见于 dotfiles / 云同步），
+    // 仅对 build/.tiger-native-lua 缓存目录和 .luac 文件保留 O_NOFOLLOW 与属主校验。
+    File user{open(root, O_RDONLY | O_CLOEXEC | O_DIRECTORY)};
     File build{openat(user.fd, "build", readFlags | O_DIRECTORY)};
     constexpr char folder[] = ".tiger-native-lua";
     if (mkdirat(build.fd, folder, 0700) && errno != EEXIST)

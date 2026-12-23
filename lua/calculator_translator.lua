@@ -26,7 +26,34 @@
 -- - <schema> 替換爲自己的方案ID
 -- - 如目錄／文件不存在，請自行創建
 
--- 定義全局函數、常數（注意命名空間污染）
+-- 在独立沙箱环境中定义计算器函数与常量，避免污染 _G 并隔离 os/io/debug。
+local _G_ref = _G
+local _load = load
+local _pcall = pcall
+local _type = type
+local _sethook = debug and debug.sethook
+local _gethook = debug and debug.gethook
+local _error = error
+local _string = string
+local calc_env = {
+  math = math,
+  string = string,
+  table = table,
+  tonumber = tonumber,
+  tostring = tostring,
+  type = type,
+  pairs = pairs,
+  ipairs = ipairs,
+  next = next,
+  select = select,
+  unpack = table.unpack,
+  pcall = pcall,
+  assert = assert,
+  error = error,
+  os = { date = os.date, time = os.time },
+}
+local _ENV = calc_env
+
 cos = math.cos
 sin = math.sin
 tan = math.tan
@@ -399,17 +426,27 @@ local function calculator_translator(input, seg)
   end
   --yield(Candidate("number", seg.start, seg._end, expe, "展開"))
   
-  -- 防止危險操作，禁用os和io命名空間
-  if expe:find("i?os?%.") then return end
-  -- return語句保證了只有合法的Lua表達式才可執行
-  -- 每次按键都会求值。表达式尚未写完或参数暂时无效时，让下一键继续计算。
-  local evaluate = load("return "..expe)
+  -- 在独立沙箱 calc_env 中求值（不暴露 io/os.execute/_G/debug），并用指令步数上限防卡死。
+  local evaluate = _load("return " .. expe, "calc", "t", calc_env)
   if not evaluate then return end
-  local ok, result = pcall(evaluate)
-  if not ok or result == nil or type(result) == "function" then return end
-  ok, result = pcall(serialize, result)
-  if not ok or (type(result) ~= "number" and type(result) ~= "string") then return end
-  yield(Candidate("number", seg.start, seg._end, exp.."="..result, ""))
+  local ok, result
+  if _sethook then
+    local prev_hook, prev_mask, prev_count
+    if _gethook then prev_hook, prev_mask, prev_count = _gethook() end
+    _sethook(function() _error("step limit") end, "", 200000)
+    ok, result = _pcall(evaluate)
+    if prev_hook then
+      _sethook(prev_hook, prev_mask, prev_count)
+    else
+      _sethook()
+    end
+  else
+    ok, result = _pcall(evaluate)
+  end
+  if not ok or result == nil or _type(result) == "function" then return end
+  ok, result = _pcall(serialize, result)
+  if not ok or (_type(result) ~= "number" and _type(result) ~= "string") then return end
+  _G_ref.yield(_G_ref.Candidate("number", seg.start, seg._end, exp.."="..result, ""))
 end
 
 return calculator_translator

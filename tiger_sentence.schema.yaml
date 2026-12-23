@@ -325,22 +325,19 @@ s2t:
   option_name: s2t
   opencc_config: ts_s2t.json
   tips: none
-  tags:
-    - abc
+  tags: [ abc, yin_add_user, yin_flypy, yin_qp, yin_zrm, yin_mspy, yin_sogou, mixed, zaoci, yin_full ]
 
 s2hk:
   option_name: s2hk
   opencc_config: ts_s2hk.json
   tips: none
-  tags:
-    - abc
+  tags: [ abc, yin_add_user, yin_flypy, yin_qp, yin_zrm, yin_mspy, yin_sogou, mixed, zaoci, yin_full ]
 
 s2tw:
   option_name: s2tw
   opencc_config: ts_s2tw.json
   tips: none
-  tags:
-    - abc
+  tags: [ abc, yin_add_user, yin_flypy, yin_qp, yin_zrm, yin_mspy, yin_sogou, mixed, zaoci, yin_full ]
 
 pinyin:
   opencc_config: pinyin.json

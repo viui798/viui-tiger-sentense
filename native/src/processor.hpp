@@ -48,13 +48,33 @@ bool code(const std::string &s) {
          s.find_first_not_of("abcdefghijklmnopqrstuvwxyz;'0123456789") ==
              std::string::npos;
 }
-// "s" followed by digits is shared with the Lua digit-spelling translator
-// (一 / 壹 / 壹元整 ...). The native engine would only offer 虎码 candidates
-// and, because it marks the composition, suppress the Lua ones. Route the
-// whole input to Lua instead.
+// "s" (or "ss"...) followed by digits (with at most one decimal point) is
+// shared with the Lua digit-spelling translator (一 / 壹 / 壹元整 ...).
+// Strictly require at least one digit after leading 's' and at most one '.',
+// so "s." and "s3.14." are NOT swallowed and still commit with "。".
+bool digit_prefix(const std::string &s) {
+  return !s.empty() && s.find_first_not_of('s') == std::string::npos;
+}
 bool digit_spelling(const std::string &s) {
-  return s.size() > 1 && s[0] == 's' &&
-         s.find_first_not_of("0123456789.", 1) == std::string::npos;
+  auto i = s.find_first_not_of('s');
+  if (i == 0 || i == std::string::npos || s[i] < '0' || s[i] > '9')
+    return false;
+  bool seenDot = false;
+  for (size_t j = i + 1; j < s.size(); ++j) {
+    if (s[j] == '.') {
+      if (seenDot)
+        return false;
+      seenDot = true;
+    } else if (s[j] < '0' || s[j] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+bool digit_dot_allowed(const std::string &s) {
+  auto i = s.find_first_not_of('s');
+  return i > 0 && i != std::string::npos &&
+         s.find_first_not_of("0123456789", i) == std::string::npos;
 }
 // Preserve the original lua_translator prescription on hosts without this
 // module. With it, the adapter avoids creating an empty Lua coroutine.
@@ -110,12 +130,16 @@ public:
       return kNoop;
     };
     int k = event.keycode();
-    if (!event.modifier() && c->caret_pos() == raw.size() &&
-        (raw == "s" || digit_spelling(raw))) {
-      if ((k >= '0' && k <= '9') || k == '.') {
+    if (!event.modifier() && c->caret_pos() == raw.size()) {
+      if (k >= '0' && k <= '9' && (digit_prefix(raw) || digit_spelling(raw))) {
         if (raw.size() >= 128)
           return kAccepted;
         return c->PushInput(char(k)) ? kAccepted : delegate();
+      }
+      if (k == '.' && digit_dot_allowed(raw)) {
+        if (raw.size() >= 128)
+          return kAccepted;
+        return c->PushInput('.') ? kAccepted : delegate();
       }
       if (k == 0xff08 && digit_spelling(raw))
         return c->PopInput(1) ? kAccepted : delegate();

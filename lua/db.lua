@@ -148,7 +148,11 @@ end
 function collision_dict.init(env)
     local sid = env.engine.schema.schema_id
     local path = (sid == "tiger") and PATHS.collision_tiger or (sid == "wubi" and PATHS.collision_wubi)
-    if not path then return end
+    if not path then
+        collision_dict.db = nil
+        collision_dict.initialized = false
+        return
+    end
     
     local db, rebuild = fast_init_db("lua/collision_"..sid, collision_dict.INTERNAL_VERSION, collision_dict.META_KEY)
     collision_dict.db = db
@@ -309,7 +313,10 @@ function merged_dict.func(input, env)
     local tishi_off   = ctx:get_option("tishi_off")
 
     local m_s_p, seg = false, ctx.composition:back()
-    local is_rad = seg and (seg:has_tag("radical_lookup") or seg:has_tag("reverse_stroke") or seg:has_tag("yin_add_user") or seg:has_tag("rvlk1"))
+    local is_rad = seg and (seg:has_tag("radical_lookup") or seg:has_tag("reverse_stroke") or
+        seg:has_tag("yin_add_user") or seg:has_tag("yin_flypy") or seg:has_tag("yin_qp") or
+        seg:has_tag("yin_zrm") or seg:has_tag("yin_mspy") or seg:has_tag("yin_sogou") or
+        seg:has_tag("rvlk1"))
     local SUBS = {"₂", "₃", "₄", "₅", "₆"}
 
     for cand in input:iter() do

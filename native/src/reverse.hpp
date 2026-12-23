@@ -103,10 +103,11 @@ inline int reverseAction(lua_State *L) {
   lua_newtable(L);
   std::string line;
   while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r')
+      line.pop_back();
     auto a = line.find('\t'), b = line.rfind('\t');
     if (!a || a == b || b == a + 1 || b + 1 >= line.size() ||
         line.find('\t', a + 1) != b ||
-        line.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != a ||
         line.find_first_not_of("0123456789", b + 1) != std::string::npos)
       continue;
     int count = 0;

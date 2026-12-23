@@ -109,8 +109,13 @@ using List = vector<Entry>;
 } // namespace
 namespace tiger {
 shared_ptr<const CodeIndex> openIndex(const string &prefix) {
-  static thread_local map<string, weak_ptr<const CodeIndex>> cache;
-  auto &slot = cache[prefix];
+  using Key = tuple<string, FileStamp, FileStamp, FileStamp>;
+  static thread_local map<Key, weak_ptr<const CodeIndex>> cache;
+  for (auto it = cache.begin(); it != cache.end();)
+    it = it->second.expired() ? cache.erase(it) : next(it);
+  Key key{prefix, fileStamp(prefix + ".idx"), fileStamp(prefix + ".dat"),
+          fileStamp(prefix + ".pool")};
+  auto &slot = cache[key];
   auto index = slot.lock();
   if (!index)
     slot = index = make_shared<CodeIndex>(prefix);

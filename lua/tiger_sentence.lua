@@ -3883,13 +3883,28 @@ function early_opencc_state.convert(context, text)
     if not cfg then return text end
     local inst = early_opencc_state.instances[cfg]
     if inst == nil then
+        local retry = early_opencc_state.retry_after
+        if not retry then
+            retry = {}
+            early_opencc_state.retry_after = retry
+        end
+        local now = os.time()
+        if now < (retry[cfg] or 0) then return text end
         if type(Opencc) == "function" then
             local ok, obj = pcall(Opencc, cfg)
-            inst = (ok and obj) or false
+            if ok and obj then
+                inst = obj
+                early_opencc_state.instances[cfg] = inst
+                retry[cfg] = nil
+            else
+                -- 刚部署完 OpenCC 词典可能尚未就绪，不永久缓存失败，5 秒后允许重试。
+                retry[cfg] = now + 5
+                return text
+            end
         else
-            inst = false
+            retry[cfg] = now + 5
+            return text
         end
-        early_opencc_state.instances[cfg] = inst
     end
     if not inst then return text end
     local ok, converted = pcall(function() return inst:convert(text) end)

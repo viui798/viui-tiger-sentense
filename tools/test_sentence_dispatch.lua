@@ -24,9 +24,8 @@ end
 local dispatch_module = require("tiger_sentence_dispatch")
 assert(not package.loaded.shijian2, "calendar eagerly loaded")
 local dispatch = type(dispatch_module) == "function" and dispatch_module or dispatch_module.func
--- Check termination before asking range() to materialize the whole sequence.
-assert(not pcall(irange, 0, 3, 0), "zero step must fail")
-assert(irange(0, 3, -1)() == nil, "wrong direction must stop")
+-- Calculator runs in an isolated sandbox and must not pollute _G.
+assert(_G.irange == nil and _G.min == nil, "calculator must not pollute _G")
 local checks = 0
 for _, case in ipairs({{"abc", false, 0}, {"nihao", true, 1},
     {"fj`ia", true, 1}, {"je`nihao", false, 1}, {"nihao", true, 1},
@@ -37,6 +36,7 @@ for _, case in ipairs({{"abc", false, 0}, {"nihao", true, 1},
     {"=sqrt(9)", false, 1, "sqrt(9)=3"}, {"=1%0", false, 0},
     {"=1%02", false, 1, "1%02=1"}, {"=max({1,7,2})", false, 1, "max({1,7,2})=7"},
     {"=range(0,3,0)", false, 0}, {"=range(0,3,-1)", false, 1, "range(0,3,-1)={}"},
+    {"=range(0,1e9)", false, 0}, {'=os.execute("echo hi")', false, 0},
     {"=range(3,0,-1)", false, 1, "range(3,0,-1)={3, 2, 1}"},
     {"=range(3)", false, 1, "range(3)={0, 1, 2}"},
     {'="abc"', false, 1, '"abc"="abc"'}, {"=1>2", false, 1, "1>2=false"}}) do

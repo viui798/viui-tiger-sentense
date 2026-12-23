@@ -44,8 +44,9 @@ local function load_frequency(native)
     end
     local handle = io.open(freq_path, "rb")
     if not handle then return freq end
-    for line in handle:lines() do
-        local code, text, count = line:match("^([a-z]+)\t([^\t]+)\t(%d+)$")
+    for raw_line in handle:lines() do
+        local line = raw_line:gsub("\r$", "")
+        local code, text, count = line:match("^([^\t]+)\t([^\t]+)\t(%d+)$")
         if code and text then
             local n = tonumber(count)
             if n and n > 0 then
@@ -65,12 +66,23 @@ local function save_frequency()
     local handle = io.open(temporary, "wb")
     if not handle then return end
     for code, counts in pairs(freq) do
-        for text, count in pairs(counts) do
-            handle:write(code, "\t", text, "\t", count, "\n")
+        if type(code) == "string" and code ~= "" and not code:find("[\t\r\n]") then
+            for text, count in pairs(counts) do
+                if type(text) == "string" and text ~= "" and not text:find("[\t\r\n]") then
+                    handle:write(code, "\t", text, "\t", count, "\n")
+                end
+            end
         end
     end
     handle:close()
-    os.rename(temporary, freq_path)
+    -- Windows MSVC 的 rename 在目标已存在时会失败，删除旧目标后再重试。
+    local ok = os.rename(temporary, freq_path)
+    if not ok then
+        os.remove(freq_path)
+        if not os.rename(temporary, freq_path) then
+            os.remove(temporary)
+        end
+    end
 end
 
 local function record(code, text)
@@ -119,16 +131,18 @@ end
 function M.rank_for(env, code, items)
     local native = tiger_native_frequency and env.engine.context:get_option("tiger_native")
     local all = load_frequency(native)
-    local first = items[1] and items[1].text
     if native then
         local ok, texts, ranked = pcall(tiger_native_frequency, "rank", all, code, items)
         if ok and ranked then
+            -- first 取排序后实际展示在首位的候选，确保被顶下的原首选可再次选回首位。
+            local first = ranked[1] and ranked[1].text
             pending_by_engine[engine_key(env)] = { code = code, texts = texts, first = first, native = true, counts = all }
             return ranked
         end
     end
     local counts = all[code]
     local ranked = counts and rank(items, counts) or items
+    local first = ranked[1] and ranked[1].text
     local texts = {}
     for i = 1, #ranked do texts[ranked[i].text] = true end
     pending_by_engine[engine_key(env)] = { code = code, texts = texts, first = first }

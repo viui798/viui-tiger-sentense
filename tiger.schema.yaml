@@ -72,7 +72,6 @@ engine:
     - lua_processor@*set_schema #拼音反查打法切换 /flypy /pinyin /zrm /mspy /sogou
     - lua_processor@*option_persist  # 辅助开关记忆：跨会话保存 pinyin/chaifen/emoji/U区/U编/音码/字集
     - lua_processor@tiger_zaoci_processor  # 加词模块：造词写入用户词库
-    - lua_processor@*key_counter  # 击键计数（输入战报 4.2）
     - ascii_composer
     - recognizer
     - lua_processor@*reverse_freq  # 短输入反查调频（记录选择次数，长句不参与）
@@ -260,22 +259,19 @@ s2t:
   option_name: s2t
   opencc_config: ts_s2t.json
   tips: none
-  tags:
-    - abc
+  tags: [ abc, yin_add_user, yin_flypy, yin_qp, yin_zrm, yin_mspy, yin_sogou, zaoci ]
 
 s2hk:
   option_name: s2hk
   opencc_config: ts_s2hk.json
   tips: none
-  tags:
-    - abc
+  tags: [ abc, yin_add_user, yin_flypy, yin_qp, yin_zrm, yin_mspy, yin_sogou, zaoci ]
 
 s2tw:
   option_name: s2tw
   opencc_config: ts_s2tw.json
   tips: none
-  tags:
-    - abc
+  tags: [ abc, yin_add_user, yin_flypy, yin_qp, yin_zrm, yin_mspy, yin_sogou, zaoci ]
 
 # 拼音滤镜开关
 pinyin:
@@ -304,3 +300,34 @@ punctuator:
 
 enum:
   chaifen: all     # 拆分显示范围：char 单字 | all 完全拆分
+
+# 五个拼音反查 affix_segmentor 命名空间内置于本体，不依赖 .custom.yaml
+yin_add_user:
+  tag: yin_flypy
+  prefix: "`"
+  tips: "〔音〕"
+  extra_tags: [ yin_add_user ]
+
+yin_qp:
+  tag: yin_qp
+  prefix: "`"
+  tips: "〔音·全拼〕"
+  extra_tags: [ yin_add_user ]
+
+yin_zrm:
+  tag: yin_zrm
+  prefix: "`"
+  tips: "〔音·自然码〕"
+  extra_tags: [ yin_add_user ]
+
+yin_mspy:
+  tag: yin_mspy
+  prefix: "`"
+  tips: "〔音·微软〕"
+  extra_tags: [ yin_add_user ]
+
+yin_sogou:
+  tag: yin_sogou
+  prefix: "`"
+  tips: "〔音·搜狗〕"
+  extra_tags: [ yin_add_user ]

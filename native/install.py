@@ -320,6 +320,11 @@ def ensure_claw_dicts(user, source, claw_import=None):
                                 for p, exists in zip(rare_files, present_rare) if not exists)
             raise RuntimeError(f"全字集索引不完整，缺少 {missing}")
         want_full = all(present_rare)
+        if not want_full and full.exists():
+            try:
+                full.unlink()
+            except OSError:
+                pass
         srcs = [codes, supp] + (rare_files if want_full else [])
         dsts = [tcd, extra] + ([full] if want_full else [])
         state = user / DICT_STATE

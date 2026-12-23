@@ -7,7 +7,6 @@
 local input_statistics_proc = require("input_statistics_proc")
 local set_schema = require("set_schema")
 local tiger_zaoci = require("tiger_zaoci")
-local key_counter = require("key_counter")
 local yin_full = require("yin_full")
 local reverse_freq = require("reverse_freq")
 local tiger_kf = require("tiger_kf")
@@ -143,12 +142,11 @@ local function wrap(mod)
     }
 end
 
--- recognizer 之前的 5 个辅助处理器（严格保持原顺序）
+-- recognizer 之前的辅助处理器（已移除无消费方的 key_counter，避免内存持续增长）
 local pre = make_chain({
     wrap(input_statistics_proc),
     wrap(set_schema),
     wrap(tiger_zaoci.processor),
-    wrap(key_counter),
     wrap(yin_full),
 }, sync_native_personal)
 

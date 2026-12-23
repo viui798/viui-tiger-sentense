@@ -174,6 +174,8 @@ local reportStyle = 0
 local software_name = rime_api.get_distribution_code_name()
 local software_version = rime_api.get_distribution_version()
 local schema_name
+local active_schema_id
+local quotes_loaded = false
 
 -- 一个数据结构体，用于处理平均速度统计临时数据
 local avgSpdInfo = {
@@ -1579,6 +1581,8 @@ end
 
 -- 加载文档里的短语短句
 local function quoteLoad()
+	if quotes_loaded then return end
+	quotes_loaded = true
 	local quoteFile = currentDir() .. "/quote.txt"
 
 	local lines = files_to_lines(quoteFile)
@@ -1605,7 +1609,7 @@ local function commit_unit(env, chars, text)
 	local gap = last_commit_ms and (now - last_commit_ms) or 0
 	if last_commit_ms and gap >= BOGGLE_MS then
 		if not input_stats.newWords.startTime or input_stats.newWords.startTime < 1
-			or #input_stats.newWords.words < 1 then
+			or next(input_stats.newWords.words) == nil then
 			-- startTime 是给 os.date() 显示的，必须是秒
 			input_stats.newWords.startTime = os.time()
 		end
@@ -1695,8 +1699,9 @@ end
 
 local function processor(key_event, env)
 	if key_event:release() then return 2 end
-	-- 统计指令（//1、/qctj 等）的按键不计入击键/码长：以 / 开头的输入整段跳过
+	-- 统计指令（//1、/qctj 等）及西文模式的按键不计入击键/码长
 	local ctx = env.engine.context
+	if ctx.get_option and ctx:get_option("ascii_mode") then return 2 end
 	local inp = ctx.input or ""
 	if inp:sub(1, 1) == "/" then return 2 end
 	if key_event:repr() == "/" and not ctx:is_composing() then return 2 end
@@ -1710,6 +1715,9 @@ local function processor(key_event, env)
 	if not round_active or (last_key_ts and now - last_key_ts > avgSpdInfo.gapThd * 1000) then
 		round_start_ts = now
 		round_active = true
+		if not ctx:is_composing() then
+			proc_keys, proc_code = 0, 0
+		end
 	end
 	last_key_ts = now
 
@@ -1731,6 +1739,11 @@ local function processor(key_event, env)
 end
 
 local function init(env)
+	local new_sid = env.engine.schema.schema_id
+	-- 切换方案或新会话覆盖前，先把旧方案尚未落盘的脏数据安全落盘，避免跨方案串档或丢数据
+	if active_schema_id and save_dirty then
+		flush_save(active_schema_id)
+	end
 	schema_name = env.engine.schema.schema_name or '未知'
 	-- 模块可能被多个方案/多个引擎复用（require 有缓存），初始化时先把上一轮的状态清干净
 	reset_round()
@@ -1741,17 +1754,20 @@ local function init(env)
 	avgSpdInfo.clickTime, avgSpdInfo.count, avgSpdInfo.codeLen = 0, 0, 0
 
 	-- 加载指定输入方案的历史统计数据
-	local migrated = load_stats_from_lua_file(env.engine.schema.schema_id)
+	local migrated = load_stats_from_lua_file(new_sid)
+	active_schema_id = new_sid
 	-- 每个周期都要清洗。仅新建、迁移或修正后立即写盘，正常启动省去全表序列化。
 	if sanitize_stats() or migrated then
-		pcall(save_stats, env.engine.schema.schema_id)
+		pcall(save_stats, new_sid)
 	end
 	save_dirty, last_save_time = false, os.time()
-	-- 更新皮肤
-	progressBarField_word = skinList[input_stats.progressBarSkinIdx_word].field
-	progressBarEmpty_word = skinList[input_stats.progressBarSkinIdx_word].empty
-	progressBarField_code = skinList[input_stats.progressBarSkinIdx_code].field
-	progressBarEmpty_code = skinList[input_stats.progressBarSkinIdx_code].empty
+	-- 更新皮肤（索引越界时回退到第 1 套）
+	local wskin = skinList[input_stats.progressBarSkinIdx_word] or skinList[1]
+	local cskin = skinList[input_stats.progressBarSkinIdx_code] or skinList[1]
+	progressBarField_word = wskin.field
+	progressBarEmpty_word = wskin.empty
+	progressBarField_code = cskin.field
+	progressBarEmpty_code = cskin.empty
 	-- 加载名人名言
 	quoteLoad()
 
@@ -1776,7 +1792,7 @@ local function init(env)
 	end)
 	capture_history(env)
 end
-function finit(env)
+local function finit(env)
 	if env.notifier then
 		env.notifier:disconnect()
 		env.notifier = nil
@@ -1785,8 +1801,10 @@ function finit(env)
 		env.update_notifier:disconnect()
 		env.update_notifier = nil
 	end
-	-- 正常退出（卸载环境/切方案）时把尚未节流落盘的统计补写，不丢数据
-	flush_save(env.engine.schema.schema_id)
+	-- 仅当当前内存统计仍属于该方案时才落盘，防止旧会话晚于新会话销毁时把新方案数据写入旧方案文件
+	if active_schema_id == env.engine.schema.schema_id then
+		flush_save(env.engine.schema.schema_id)
+	end
 	reset_round()
 	last_commit_ms = nil
 end
