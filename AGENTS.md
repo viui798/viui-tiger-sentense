@@ -12,7 +12,7 @@
 以及一批辅助功能（造词、反查、简繁、快符、拆字、Emoji、Unicode、计算器、时间日期、输入统计）
 整合到同一套 Rime 用户目录里。
 
-- 当前版本：**v0.3.29**（2026-12-08）
+- 当前版本：**v0.3.30**（2026-12-23）
 - 上游许可与授权记录：[`docs/上游授权与来源.md`](docs/上游授权与来源.md)
 - 虎整句上游：`1.6.20261030.1`（源码 `e86ceeb`）
 - 语言模型：TCSKNM03 五阶 Q8，405,663,171 字节，SHA-256 `756f6c92…ab8681`
@@ -48,7 +48,7 @@
 | 完整回归 | `python3 tools/run_regressions.py --lua lua` |
 | 单个测试 | `LUA_PATH="./lua/?.lua;./lua/?/init.lua;;" lua tools/test_xxx.lua .` |
 | 打包发行 | `python3 tools/make_release_zip.py vX.Y.Z /tmp/cheese-tiger-vX.Y.Z.zip` |
-| 生成增量包 | `python3 tools/make_release_delta.py v0.3.28 v0.3.29 /tmp/cheese-tiger-v0.3.29-update.zip` |
+| 生成增量包 | `python3 tools/make_release_delta.py v0.3.29 v0.3.30 /tmp/cheese-tiger-v0.3.30-update.zip` |
 | 无模型完整包 | `python3 tools/make_release_zip.py vX.Y.Z /tmp/cheese-tiger-vX.Y.Z-nomodel.zip --no-model`（14.9MB vs 完整包 388MB，含 MODEL.json 指纹） |
 | 桌面一键更新 | 见 [`viui798/rime-updater`](https://github.com/viui798/rime-updater)（独立仓库维护） |
 | 部署到鼠须管 | 解压包 → `ditto <包目录> ~/Library/Rime` → 见下方 deployer |
