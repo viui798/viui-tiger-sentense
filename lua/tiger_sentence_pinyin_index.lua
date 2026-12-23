@@ -38,12 +38,14 @@ end
 -- key 用 NUL 填充：只有 target 恰好等于整个 key 才算相等；target 是 key 的真前缀
 -- 时按字典序算「更小」，否则二分查找会把 `ni` 误配到 `nixingfu`。
 local function compare_key(index, position, target)
-  for i = 1, #target do
+  for i = 1, math.min(#target, KEY_LEN) do
     local b = index:byte(position + i - 1)
     if not b or b == 0 then return 1 end
     local c = target:byte(i)
     if c < b then return -1 elseif c > b then return 1 end
   end
+  -- 满 24 字节的键没有 NUL，后面紧接记录偏移量。
+  if #target >= KEY_LEN then return #target == KEY_LEN and 0 or 1 end
   local next_byte = index:byte(position + #target)
   if next_byte == nil then return 1 end
   return next_byte == 0 and 0 or -1
@@ -107,7 +109,7 @@ function M.open(index_path, data_path, pool_path)
 
   -- 是否是某个 code 的真前缀（替代原先的 proper_code_prefixes 大表）。
   local function has_prefix(tail)
-    if tail == "" then return false end
+    if tail == "" or #tail > KEY_LEN then return false end
     local low, high = 0, code_count - 1
     while low < high do
       local mid = (low + high) // 2

@@ -127,7 +127,41 @@ function M.index_handle()
     return M.index
 end
 
-local function allocate_code(sentence, used)
+-- 原生会话只接收本次组句的临时码，失败时仍可走 Lua。
+function M.native(ctx, mode, raw, ...)
+    if not tiger_native_query or not ctx or not ctx:get_option("tiger_native")
+        or (mode == "pinyin" and ctx:get_option("pinyin_no_model")) then return end
+    -- 旧插件不能处理个人快照，保留兼容路径。
+    if mode ~= "pinyin" then
+        if ctx:get_property("_tiger_personal") == "1" then return end
+        local data = ctx:get_property("_claw_data") or ""
+        if tiger_native_personal then
+            local overlay, positions = ...
+            local ok, value = pcall(tiger_native_query, mode, raw,
+                ctx:get_option("tiger_sentence_characters_full"), overlay, positions, data)
+            if not ok or value == nil then return end
+            if mode ~= "probe" then ctx:set_property("_native_query", mode) end
+            return value
+        end
+        for code in data:gmatch("\n[WD]\t([a-z]+)\t") do
+            if mode == "probe" and code == raw then return true end
+            if mode == "mixed" and raw:find(code, 1, true) then return end
+        end
+    end
+    local ok, value = pcall(tiger_native_query, mode, raw,
+        ctx:get_option("tiger_sentence_characters_full"), ...)
+    if not ok or value == nil then return end
+    if mode ~= "probe" then ctx:set_property("_native_query", mode) end
+    return value
+end
+
+function M.decode(ctx, raw, overlay, reset, positions)
+    local results = M.native(ctx, "mixed", raw, overlay, positions)
+    if results then return results end
+    return require("tiger_sentence").decode_with_overlay(raw, overlay, reset or tiger_native_query ~= nil, positions)
+end
+
+local function allocate_code(sentence, used, ctx)
     -- 合成码用 3 字母且不是任何真实编码（含全字集生僻字）的前缀：
     -- 3 码只能拆成 1+2 或 2+1，而 1 字母分段在整句里被禁止，不会抢候选。
     local candidates = {
@@ -135,9 +169,14 @@ local function allocate_code(sentence, used)
         "qgf", "qgs", "qgz", "qif", "qiq", "qjh",
         "qac", "qai", "qaj", "qam", "qap", "qar",
     }
-    sentence.ensure_lexicon(nil)
+    local function available(code)
+        local taken = M.native(ctx, "probe", code)
+        if taken ~= nil then return not taken end
+        sentence.ensure_lexicon(nil)
+        return sentence.lexicon_probe(code) == nil
+    end
     for _, code in ipairs(candidates) do
-        if not (used and used[code]) and sentence.lexicon_probe(code) == nil then
+        if not (used and used[code]) and available(code) then
             return code
         end
     end
@@ -145,7 +184,7 @@ local function allocate_code(sentence, used)
     for b = 97, 122 do
         for c = 97, 122 do
             local code = "q" .. string.char(b, c)
-            if not (used and used[code]) and sentence.lexicon_probe(code) == nil then
+            if not (used and used[code]) and available(code) then
                 return code
             end
         end
@@ -167,10 +206,43 @@ end
 
 local cache = { signature = "", synthetic = {}, active = false }
 
+function M.segment(ctx, input, scheme, reverse)
+    if not tiger_native_segments or not ctx or not ctx:get_option("tiger_native")
+        or ctx:get_property("_tiger_personal") == "1" then return end
+    local ok, rows = pcall(tiger_native_query, reverse and "reverse" or "forward",
+        input, ctx:get_option("tiger_sentence_characters_full"), scheme, keymaps,
+        ctx:get_property("_claw_data") or "")
+    if ok and rows then
+        if #rows > 0 then ctx:set_property("_native_query", "mixed") end
+        return rows
+    end
+end
+
+local function emit(results, seg, input, display)
+    if not results or #results == 0 then return end
+    local first = 1
+    if display and tiger_native_stream then
+        first = tiger_native_stream("mixed_candidate", results, seg.start, seg._end, input)
+    end
+    for k = first, #results do
+        local item = results[k]
+        local cand
+        if display then
+            local ok, result = pcall(display, "mixed_candidate", item, seg.start, seg._end, input)
+            if ok then cand = result end
+        end
+        if not cand then
+            cand = Candidate("sentence", seg.start, seg._end, item.text, "")
+            cand.preedit = input
+        end
+        yield(cand)
+    end
+end
+
 local function translate(input, seg, env)
     if not input or input:find("`", 1, true) == nil then
         if cache.active then
-            require("tiger_sentence").decode_with_overlay("", nil, true)
+            require("tiger_sentence").reset_decode_cache()
             cache.active, cache.signature = false, ""
         end
         return
@@ -187,13 +259,15 @@ local function translate(input, seg, env)
         reverse_segment("yin_qp") or reverse_segment("yin_zrm") or
         reverse_segment("yin_mspy") or reverse_segment("yin_sogou") then
         if cache.active then
-            require("tiger_sentence").decode_with_overlay("", nil, true)
+            require("tiger_sentence").reset_decode_cache()
             cache.active, cache.signature = false, ""
         end
         return
     end
     local ctx = env.engine.context
     local scheme = scheme_of(ctx)
+    local rows = M.segment(ctx, input, scheme, false)
+    if rows then return emit(rows, seg, input, tiger_native_display) end
     local sentence = require("tiger_sentence")
     local index = M.index_handle()
     if not index then return end
@@ -231,8 +305,8 @@ local function translate(input, seg, env)
                 end
                 if #words > 0 then
                     local key = cache.synthetic[i]
-                    if key and used[key] then key = nil end
-                    if not key then key = allocate_code(sentence, used) end
+                    if key and (used[key] or M.native(ctx, "probe", key)) then key = nil end
+                    if not key then key = allocate_code(sentence, used, ctx) end
                     if key then
                         used[key] = true
                         cache.synthetic[i] = key
@@ -281,15 +355,9 @@ local function translate(input, seg, env)
         (cache.active ~= (next(overlay) ~= nil))
     cache.signature = signature
     cache.active = next(overlay) ~= nil
-    local results = sentence.decode_with_overlay(raw, overlay, reset,
+    local results = M.decode(ctx, raw, overlay, reset,
         next(short_positions) and short_positions or nil)
-    if not results or #results == 0 then return end
-    for k = 1, #results do
-        local item = results[k]
-        local cand = Candidate("sentence", seg.start, seg._end, item.text, "")
-        cand.preedit = input
-        yield(cand)
-    end
+    emit(results, seg, input)
 end
 
 M.translator = { func = translate }
@@ -299,7 +367,7 @@ M.translator = { func = translate }
 -- 解析出的词条挂到合成码上，解析不了的部分原样保留当虎码。
 -- 只有「至少解析出一个拼音词 + 至少存在一段虎码字面量」才返回方案：
 -- 纯拼音段（`jiyu、`jiyu`nihao）交回反查整串解码，双拼打法不匹配时不会冒出虎码乱码。
-function M.build_overlay(input, scheme)
+function M.build_overlay(input, scheme, ctx)
     if not input or input == "" then return nil end
     local index = M.index_handle()
     if not index then return nil end
@@ -339,7 +407,7 @@ function M.build_overlay(input, scheme)
                 end
             end
             if #words > 0 then
-                local key = allocate_code(sentence, used)
+                local key = allocate_code(sentence, used, ctx)
                 if key then
                     used[key] = true
                     overlay[key] = build(words)

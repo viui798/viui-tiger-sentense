@@ -79,6 +79,12 @@ switches: # 0 默认关，1 默认开
     states: [ 简体, 通繁, 港繁, 臺繁 ]
   - name: repeat_z  # ;z 重复上次上屏（默认关）
     states: [ 重复关, 重复开 ]
+  # 原生五阶引擎（可选加速，默认关）。只在用户目录装了 libtiger-native.dylib
+  # 且方案接入了 tiger_native_translator / tiger_native_processor 时才有组件；
+  # 缺组件、缺插件、librime 版本不符都自动走 Lua。Claw 版支持提前上屏与个人
+  # 词库；独立抽取版与提前上屏互斥。详见 native/README.md。
+  - name: tiger_native
+    states: [ Lua 整句, 原生整句 ]
   - name: pinyin  # 拼音滤镜
     states: [ 拼, pīn ]
   - name: chaifen  # 拆字滤镜

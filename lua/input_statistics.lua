@@ -1261,18 +1261,22 @@ end
 --      平均分速被拖到 1 字/分。这里按同一套口径（0.3s~每字3s、≤400 字/分）重筛，
 --      并顺手把无限增长的数组截到最近 120 个样本。
 local function sanitize_period(p)
-	if type(p) ~= "table" then return end
+	if type(p) ~= "table" then return false end
+	local changed = false
 	if type(p.fastest) == "table" and (p.fastest.spd or 0) > 400 then
 		p.fastest.spd, p.fastest.keyTouchSpd, p.fastest.avgCodeLen = 0, 0, 0
+		changed = true
 	end
 
 	-- 新口径存档（带累计和）：数组只是尾部窗口，不能按数组重算总和，
 	-- 否则每次启动都会把「全周期平均」退化成「最近 120 个样本的滑动平均」。
 	if type(p.avgGapSum) == "number" and type(p.avgCntSum) == "number" then
-		p.avgGaps = trim_tail(type(p.avgGaps) == "table" and p.avgGaps or {}, AVG_TAIL_KEEP)
-		p.avgCnts = trim_tail(type(p.avgCnts) == "table" and p.avgCnts or {}, AVG_TAIL_KEEP)
-		p.avgCodeLen = trim_tail(type(p.avgCodeLen) == "table" and p.avgCodeLen or {}, AVG_TAIL_KEEP)
-		return
+		for _, field in ipairs({ "avgGaps", "avgCnts", "avgCodeLen" }) do
+			local old = p[field]
+			p[field] = trim_tail(type(old) == "table" and old or {}, AVG_TAIL_KEEP)
+			if p[field] ~= old then changed = true end
+		end
+		return changed
 	end
 
 	-- 旧存档：没有累计和，只能逐样本重筛并重算
@@ -1299,12 +1303,15 @@ local function sanitize_period(p)
 	p.avgCnts = trim_tail(cnts, AVG_TAIL_KEEP)
 	p.avgCodeLen = trim_tail(lens, AVG_TAIL_KEEP)
 	p.avgGapSum, p.avgCntSum, p.avgCodeSum = gapSum, cntSum, codeSum
+	return true
 end
 
 local function sanitize_stats()
+	local changed = false
 	for _, key in ipairs({ "daily", "weekly", "monthly", "yearly" }) do
-		sanitize_period(input_stats[key])
+		if sanitize_period(input_stats[key]) then changed = true end
 	end
+	return changed
 end
 
 local function load_stats_from_lua_file(schema_id)
@@ -1315,12 +1322,14 @@ local function load_stats_from_lua_file(schema_id)
 		if f then f() end
 		return env.input_stats
 	end)
-	if ok and type(result) == "table" then
+	local changed = not ok or type(result) ~= "table"
+	if not changed then
 		input_stats = result
 	end
 
 	-- 如果log的版本过低，则更新 input_stats 结构
 	if nil == input_stats.logVer or input_stats.logVer < verOfStatsFormat then
+		changed = true
 		local int1 = 21
 		local int2 = 21
 		local deviceType = ''
@@ -1349,6 +1358,7 @@ local function load_stats_from_lua_file(schema_id)
 	-- v0.3.28：生词判定里的毫秒/秒混用已修复。旧存档中的「生字词」是每次上屏都记的
 	-- 脏数据（「的」「我们」这类常用词也在里面），清空一次，避免面板显示「已掌握生词 2400 个」。
 	if (input_stats.wordsFix or 0) < 1 then
+		changed = true
 		input_stats.newWords = { startTime = 0, words = {} }
 		input_stats.wordsFix = 1
 	end
@@ -1357,6 +1367,7 @@ local function load_stats_from_lua_file(schema_id)
 	-- （实测 37%，真正的手误没有这么多）。按上屏次数扣掉这部分；自动顶屏的方案
 	-- 不满足 keyTouch >= 上屏次数 + 码长 就不动，避免扣成负值。
 	if (input_stats.keysFix or 0) < 1 then
+		changed = true
 		for _, key in ipairs({ "daily", "weekly", "monthly", "yearly" }) do
 			local p = input_stats[key]
 			if type(p) == "table" and (p.keyTouchCnt or 0) >= (p.count or 0) + (p.totalCodeLenWithoutSpace or 0) then
@@ -1367,7 +1378,12 @@ local function load_stats_from_lua_file(schema_id)
 	end
 
 	-- 识别设备类型
-	input_stats.deviceType = getDeviceType()
+	local device = getDeviceType()
+	if device ~= input_stats.deviceType then
+		input_stats.deviceType = device
+		changed = true
+	end
+	return changed
 end
 
 -- 翻译器：处理统计命令
@@ -1725,10 +1741,11 @@ local function init(env)
 	avgSpdInfo.clickTime, avgSpdInfo.count, avgSpdInfo.codeLen = 0, 0, 0
 
 	-- 加载指定输入方案的历史统计数据
-	load_stats_from_lua_file(env.engine.schema.schema_id)
-	sanitize_stats()
-	-- 清洗/迁移结果立即落盘：旧存档 1MB+ 的数组、被污染的 2400 个生词都要马上收掉
-	pcall(function() save_stats(env.engine.schema.schema_id) end)
+	local migrated = load_stats_from_lua_file(env.engine.schema.schema_id)
+	-- 每个周期都要清洗。仅新建、迁移或修正后立即写盘，正常启动省去全表序列化。
+	if sanitize_stats() or migrated then
+		pcall(save_stats, env.engine.schema.schema_id)
+	end
 	save_dirty, last_save_time = false, os.time()
 	-- 更新皮肤
 	progressBarField_word = skinList[input_stats.progressBarSkinIdx_word].field

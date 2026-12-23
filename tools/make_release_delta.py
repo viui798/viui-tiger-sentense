@@ -29,7 +29,7 @@ import zipfile
 from pathlib import PurePosixPath
 
 RUNTIME_DIRS = ("lua/", "opencc/", "models/", "dicts/", "tiger_dicts/", "zuci/")
-EXCLUDE_DIRS = ("tools/", "docs/", "sync/", "validation/", "手机精简版/", "build/")
+EXCLUDE_DIRS = (".github/", "native/", "tools/", "docs/", "sync/", "validation/", "手机精简版/", "build/")
 EXCLUDE_FILES = {
     "AGENTS.md", "README.md", "CHANGELOG.md", "LICENSE", "安装说明.txt",
     "安装与更新说明.txt", "RELEASE.json", "SHA256SUMS.txt",

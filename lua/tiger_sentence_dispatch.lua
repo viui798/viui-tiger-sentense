@@ -9,7 +9,7 @@ local pinyin = require("tiger_sentence_pinyin").translator
 local mixed = require("tiger_mixed").translator.func
 local number = require("number")
 local calculator = require("calculator_translator")
-local shijian2 = require("shijian2")
+local calendar
 -- 造词与主引擎延迟加载：测试环境没有 rime_api，不加载它们。
 local zaoci, sentence
 local function load_main()
@@ -35,6 +35,14 @@ end
 
 local M = {}
 
+-- 三方案共用的日期时间入口。仅日历指令和 N 引导的农历查询需要历法表。
+function M.shijian2(input, seg, env)
+    local prefix = input:byte(1)
+    if prefix ~= 47 and prefix ~= 78 then return end -- / 或 N
+    if not calendar then calendar = require("shijian2") end
+    return calendar(input, seg, env)
+end
+
 function M.init(env)
     if rime_api then load_main() end
     local st = statistics()
@@ -58,7 +66,7 @@ function M.func(input, seg, env)
     end
     if number then number(input, seg, env) end
     if calculator then calculator(input, seg, env) end
-    if shijian2 then shijian2(input, seg, env) end
+    M.shijian2(input, seg, env)
     local st = statistics()
     if st and type(st.func) == "function" then st.func(input, seg, env) end
 end

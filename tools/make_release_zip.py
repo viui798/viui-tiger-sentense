@@ -48,6 +48,8 @@ EXCLUDE_FILES = {
     "IOS_TEST_README.md",
 }
 EXCLUDE_DIRS = (
+    ".github/",        # GitHub Actions 工作流
+    "native/",         # 原生五阶引擎 C++ 源码与构建脚本
     "tools/",          # 开发/测试脚本（含本脚本）
     "sync/",           # 上游同步补丁
     "validation/",     # 上游校验日志

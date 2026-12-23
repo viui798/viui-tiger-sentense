@@ -234,6 +234,7 @@ local lf = assert(io.open(userdir .. "/lua/input_stats_legacy.lua", "w"))
 lf:write(legacy)
 lf:close()
 new_session("legacy", true)
+check(saved("legacy").daily.keyTouchCnt == 800, "旧档迁移应在初始化时立即写盘")
 rep = report("//11")
 S.fini(env)
 local lg = saved("legacy")
@@ -246,11 +247,27 @@ check(rep:find("已掌握生词  0", 1, true) ~= nil or rep:find("已掌握生�
     "面板应显示 0 个生词：" .. rep:gsub("\n", " | "))
 
 -- 再次启动不能把「全周期累计和」按尾部 120 个样本重算（否则平均速度会漂移）
+local stats_path = userdir .. "/lua/input_stats_legacy.lua"
+local marker = assert(io.open(stats_path, "a"))
+marker:write("\n-- unchanged\n")
+marker:close()
 new_session("legacy", true)
 S.fini(env)
+local unchanged = assert(io.open(stats_path, "r"))
+check(unchanged:read("*a"):find("-- unchanged", 1, true), "无变化的统计档案不应重写")
+unchanged:close()
 local lg2 = saved("legacy")
 check(lg2.daily.avgGapSum == lg.daily.avgGapSum and lg2.daily.avgCntSum == lg.daily.avgCntSum,
     "重复启动后累计和应保持不变")
+
+local dirty = assert(io.open(stats_path, "a"))
+dirty:write("\ninput_stats.daily.fastest.spd = 999\ninput_stats.yearly.avgCnts = nil\n")
+dirty:close()
+new_session("legacy", true)
+local cleaned = saved("legacy")
+check(cleaned.daily.fastest.spd == 0 and type(cleaned.yearly.avgCnts) == "table",
+    "新档中不同周期的异常数据都应立即修复")
+S.fini(env)
 
 os.execute("rm -rf '" .. userdir .. "'")
 print(string.format("input_statistics: %d checks passed", checks))

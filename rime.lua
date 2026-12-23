@@ -5,7 +5,6 @@ number_translator = require("number")
 lua_unicode_display_filter = require("unicode_display")  --Unicode缂傛牜鐖滈幓鎰仛
 calculator_translator = require("calculator_translator")  --缁犫偓閺勬捁顓哥粻妤€娅?
 exe_processor = require("exe")  -- 缂冩垿銆夐崥顖氬З閸?
-shijian2_translator = require("shijian2") -- 妤傛楠囬弮鍫曟？
 
 -- 快符
 
@@ -13,14 +12,22 @@ shijian2_translator = require("shijian2") -- 妤傛楠囬弮鍫曟？
 
 -- 閾忓孩鏆ｉ崣?
 local tiger_sentence = require("tiger_sentence")
+tiger_claw_snapshot = tiger_sentence.claw_snapshot
 tiger_sentence_processor = tiger_sentence.processor_component
 tiger_sentence_translator = tiger_sentence.translator
 tiger_sentence_ascii = tiger_sentence.ascii_component
-tiger_sentence_buffer_filter = tiger_sentence.buffer_filter
+-- 只在提前上屏的文字仍暂存在编码区时过滤候选。
+tiger_sentence_buffer_filter = {
+    func = tiger_sentence.buffer_filter,
+    tags_match = function(_, env)
+        return (env.engine.context:get_property("tiger_sentence_buffered_text") or "") ~= ""
+    end,
+}
 
 -- 拼音反查：五阶模型整句引擎（第二实例 + 键位转换，见 lua/tiger_sentence_pinyin.lua）
 tiger_sentence_pinyin_translator = require("tiger_sentence_pinyin").translator
 tiger_sentence_dispatch = require("tiger_sentence_dispatch")
+shijian2_translator = tiger_sentence_dispatch.shijian2
 
 input_statistics = require("input_statistics")
 

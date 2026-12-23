@@ -26,6 +26,25 @@ local MOCK_TABLE = table.concat({
 }, "\n") .. "\n"
 
 local original_open = io.open
+-- 满宽键之后紧接非零 offset，不能把 offset 的低字节当作第 25 个键位。
+do
+    local key = string.rep("a", 24)
+    local files = {
+        idx = "PCOD0001" .. string.pack("<I4I4I2I2BB",2,2,24,2,1,24)
+            .. string.pack("<c24I4I2I2", "a",0,1,0)
+            .. string.pack("<c24I4I2I2", key,1,1,0),
+        dat = string.pack("<I4I2I2I4I2I2",0,3,0,3,3,0),
+        pool = "甲乙",
+    }
+    io.open = function(path)
+        return {read=function() return assert(files[path]) end, close=function() end}
+    end
+    local index = dofile(repo.."/lua/tiger_sentence_pinyin_index.lua").open("idx","dat","pool")
+    io.open = original_open
+    check(index.lookup(key)[1].t=="乙", "满宽编码读取")
+    check(not index.lookup(key.."a") and not index.has_prefix(key.."a"), "超长编码不越界")
+end
+
 io.open = function(path, mode)
     if path == repo .. "/dicts/pinyin.qp.codes.txt" then
         return { read = function() return MOCK_TABLE end, close = function() end }

@@ -125,12 +125,17 @@ irange = function (from, to, step)
     from = 0
   end
   step = step or 1
-  local i = from - step
-  to = to - step
+  if step == 0 then error("range step cannot be zero") end
+  local i = from
   return function()
-    if i < to then
+    if (step > 0 and i < to) or (step < 0 and i > to) then
+      local value = i
       i = i + step
-      return i
+      -- 浮点舍入或整数溢出也可能让迭代无法抵达终点。
+      if (step > 0 and i <= value) or (step < 0 and i >= value) then
+        error("range step does not advance")
+      end
+      return value
     end
   end
 end
@@ -361,7 +366,7 @@ local function serialize(obj)
     end
     str = str:len() > 3 and str:sub(0,-3) or str
     return str.."}"
-  elseif pcall(obj) then -- function類型
+  elseif type == "function" then -- function類型
     return "callable"
   end
   return obj
@@ -397,10 +402,13 @@ local function calculator_translator(input, seg)
   -- 防止危險操作，禁用os和io命名空間
   if expe:find("i?os?%.") then return end
   -- return語句保證了只有合法的Lua表達式才可執行
-  local result = load("return "..expe)()
-  if result == nil then return end
-  
-  result = serialize(result)
+  -- 每次按键都会求值。表达式尚未写完或参数暂时无效时，让下一键继续计算。
+  local evaluate = load("return "..expe)
+  if not evaluate then return end
+  local ok, result = pcall(evaluate)
+  if not ok or result == nil or type(result) == "function" then return end
+  ok, result = pcall(serialize, result)
+  if not ok or (type(result) ~= "number" and type(result) ~= "string") then return end
   yield(Candidate("number", seg.start, seg._end, exp.."="..result, ""))
 end
 

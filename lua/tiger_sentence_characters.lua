@@ -31,25 +31,45 @@ function M.han(c)
 end
 function M.parse(text)
     local result = {}
-    scalars(text, function(c)
+    local function add(c)
         local white = (c >= 9 and c <= 13) or c == 32 or c == 0x85 or c == 0xa0 or c == 0x1680 or
             (c >= 0x2000 and c <= 0x200a) or c == 0x2028 or c == 0x2029 or c == 0x202f or c == 0x205f or c == 0x3000
         if not white and c ~= 0xfeff then result[c] = true end
-    end)
+    end
+    if utf8 and utf8.codes then
+        for _, c in utf8.codes(text) do
+            -- Lua 5.3 accepts surrogate code points.
+            if c > 0x10ffff or (c >= 0xd800 and c <= 0xdfff) then error("Invalid UTF-8 inventory") end
+            add(c)
+        end
+    else
+        scalars(text, add)
+    end
     return result
 end
-local inventory = M.parse(require("tiger_sentence_common_data"))
-local previous
+local bundled = require("tiger_sentence_common_data")
+local previous, inventory = bundled, nil
+local function current()
+    if not inventory then inventory = M.parse(previous) end
+    return inventory
+end
 function M.reload(path)
     local file = io.open(path, "rb")
     if not file then return false end
     local text = file:read("*a"); file:close()
     if not text or text == previous then return false end
+    -- The shipped text file adds one LF. A custom inventory must still be
+    -- compared when the user switches back to the shipped file.
+    if previous == bundled and text == bundled .. "\n" then
+        previous = text
+        return false
+    end
     local ok, next_inventory = pcall(M.parse, text)
     if not ok then return false end
+    local old = current()
     local changed = false
-    for c in pairs(inventory) do if not next_inventory[c] then changed = true; break end end
-    for c in pairs(next_inventory) do if not inventory[c] then changed = true; break end end
+    for c in pairs(old) do if not next_inventory[c] then changed = true; break end end
+    for c in pairs(next_inventory) do if not old[c] then changed = true; break end end
     previous, inventory = text, next_inventory
     if not changed then return false end
     M.revision = M.revision + 1
@@ -57,10 +77,11 @@ function M.reload(path)
 end
 function M.allows(text, ordinary)
     if M.mode == "full" then return true end
+    local active = current()
     local count, allowed = 0, true
     scalars(text, function(c)
         count = count + 1
-        if M.han(c) and not inventory[c] then allowed = false end
+        if M.han(c) and not active[c] then allowed = false end
     end)
     return (ordinary and count ~= 1) or allowed
 end

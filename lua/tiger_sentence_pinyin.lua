@@ -97,11 +97,9 @@ local function fake_config()
     }
 end
 
-local params_applied = false
+local parameters, configured
 local function apply_parameters(env)
-    if params_applied then return end
-    params_applied = true
-    local engine = ensure_instance()
+    if parameters then return end
     local ok_int = function(name, default)
         local ok, value = pcall(function()
             return env.engine.schema.config:get_int(name)
@@ -111,13 +109,13 @@ local function apply_parameters(env)
         end
         return default
     end
-    engine.configure_decoder_parameters({
+    parameters = {
         beam_width = ok_int("tiger_sentence/pinyin/beam_width", 48),
         long_input_full_beam_length =
             ok_int("tiger_sentence/pinyin/long_input_full_beam_length", 16),
         long_input_beam_width =
             ok_int("tiger_sentence/pinyin/long_input_beam_width", 16),
-    })
+    }
 end
 
 -- ---- 键位转换 --------------------------------------------------------------
@@ -229,20 +227,34 @@ function M.translator(input, seg, env)
     if input == "" or input:match("^[a-z]+/$") then return end
 
     local letters = #(input:gsub("[^A-Za-z]", ""))
-    local code, selector = split_selectors(input, scheme)
+    local native_reverse = tiger_native_reverse and env.engine.context:get_option("tiger_native")
+    local code, selector
+    if native_reverse then
+        local ok, base, tail = pcall(tiger_native_reverse, "split", input, scheme)
+        if ok then code, selector = base, tail end
+    end
+    if not code then code, selector = split_selectors(input, scheme) end
     -- 双拼：查专用表（精确匹配，不兜底）；全拼：沿用原来的恒等转换。
     local converted
-    if scheme == "qp" then
-        converted = convert_keys(code, scheme)
-    else
-        local ok_map, map = pcall(require, "tiger_pinyin_map")
-        if ok_map and map and map.available(scheme) then
-            converted = map.lookup(scheme, code)
-        else
-            -- 没有专用表（测试环境 / 旧部署缺文件）时退回键位转换；
-            -- 转换出的结果仍受「无简拼、禁残余兜底」的过滤约束。
+    if tiger_native_segments and env.engine.context:get_option("tiger_native") then
+        local ok, result = pcall(tiger_native_query, "convert", code, false, scheme, keymaps)
+        if ok then converted = result end
+    end
+    if converted == nil then
+        if scheme == "qp" then
             converted = convert_keys(code, scheme)
+        else
+            local ok_map, map = pcall(require, "tiger_pinyin_map")
+            if ok_map and map and map.available(scheme) then
+                converted = map.lookup(scheme, code)
+            else
+                -- 没有专用表（测试环境 / 旧部署缺文件）时退回键位转换；
+                -- 转换出的结果仍受「无简拼、禁残余兜底」的过滤约束。
+                converted = convert_keys(code, scheme)
+            end
         end
+    elseif converted == "" then
+        converted = nil
     end
     local converted_code = converted
     local results = {}
@@ -253,22 +265,7 @@ function M.translator(input, seg, env)
     if converted and converted ~= "" and #(converted .. selector) <= MAX_CONVERTED then
         converted = converted .. selector
         apply_parameters(env)
-        local engine = ensure_instance()
-        -- 只改变拼音第二实例的模型评分；不开模型仍保留码表组句与调频。
-        -- setter 在值改变时清模型/解码缓存，同值为 noop；跨方案/会话切换也重放。
-        -- 无 context 的纯解码测试保留调用方显式设定的模型状态。
         local context = env.engine.context
-        if context and type(context.get_option) == "function" then
-            engine.set_model_enabled(not context:get_option("pinyin_no_model"))
-        end
-        -- 全拼保留简拼边（fa+nc+ha 合法）；双拼只允许音节组合。
-        if engine.set_allow_abbreviation_edges then
-            engine.set_allow_abbreviation_edges(scheme == "qp")
-        end
-        -- 双拼不出现简拼（含整段简拼 jsj=计算机、nh=你好）；全拼保留。
-        if engine.set_strict_abbreviation then
-            engine.set_strict_abbreviation(scheme ~= "qp")
-        end
         -- 音节级标记（内部 `）：短输入时允许全部同音单字参与，给出多条候选；
         -- 长输入仍走单条最优句，避免解码爆炸。阈值：字母数 ≤16 且内部标记 ≤4。
         -- 字母数用「删除非字母后的长度」统计（gsub 的第二个返回值是被替换的次数，
@@ -279,18 +276,45 @@ function M.translator(input, seg, env)
         local marks = select(2, marked_body:gsub("`", ""))
         local marked = marks >= 1
         local expand = marked and marks <= 5 and letters <= 16
-        if engine.set_allow_duplicate_single then
-            engine.set_allow_duplicate_single(expand)
-        end
-        local ok_lexicon, _ = pcall(engine.ensure_lexicon, {
-            engine = { schema = { config = fake_config() } },
-        })
-        if ok_lexicon then
-            local ok, decoded = pcall(decode_converted, converted)
-            if ok and type(decoded) == "table" then
-                results = decoded
-            else
-                last_converted = nil
+        local native = tiger_native_query and require("tiger_mixed").native(context, "pinyin", converted,
+            scheme ~= "qp", expand, parameters.beam_width,
+            parameters.long_input_full_beam_length, parameters.long_input_beam_width)
+        if native then
+            results = native
+            last_converted = nil
+        else
+            local engine = ensure_instance()
+            if not configured then
+                engine.configure_decoder_parameters(parameters)
+                configured = true
+            end
+            -- 只改变拼音第二实例的模型评分；不开模型仍保留码表组句与调频。
+            -- setter 在值改变时清模型/解码缓存，同值为 noop；跨方案/会话切换也重放。
+            -- 无 context 的纯解码测试保留调用方显式设定的模型状态。
+            if context and type(context.get_option) == "function" then
+                engine.set_model_enabled(not context:get_option("pinyin_no_model"))
+            end
+            -- 全拼保留简拼边（fa+nc+ha 合法）；双拼只允许音节组合。
+            if engine.set_allow_abbreviation_edges then
+                engine.set_allow_abbreviation_edges(scheme == "qp")
+            end
+            -- 双拼不出现简拼（含整段简拼 jsj=计算机、nh=你好）；全拼保留。
+            if engine.set_strict_abbreviation then
+                engine.set_strict_abbreviation(scheme ~= "qp")
+            end
+            if engine.set_allow_duplicate_single then
+                engine.set_allow_duplicate_single(expand)
+            end
+            local ok_lexicon, _ = pcall(engine.ensure_lexicon, {
+                engine = { schema = { config = fake_config() } },
+            })
+            if ok_lexicon then
+                local ok, decoded = pcall(decode_converted, converted)
+                if ok and type(decoded) == "table" then
+                    results = decoded
+                else
+                    last_converted = nil
+                end
             end
         end
     end
@@ -301,12 +325,18 @@ function M.translator(input, seg, env)
     local mixed_plan
     if #results == 0 then
         local ok_mixed, mixed = pcall(require, "tiger_mixed")
-        if ok_mixed and mixed and type(mixed.build_overlay) == "function" then
-            local ok_plan, plan = pcall(mixed.build_overlay, input, scheme)
+        local native = ok_mixed and mixed.segment and mixed.segment(env.engine.context, input, scheme, true)
+        if native then
+            if #native > 0 then
+                results, mixed_plan = native, true
+                _G.tiger_mixed_active = true
+            end
+        elseif ok_mixed and mixed and type(mixed.build_overlay) == "function" then
+            local ok_plan, plan = pcall(mixed.build_overlay, input, scheme, env.engine.context)
             if ok_plan and plan then
                 local ok_main, main = pcall(require, "tiger_sentence")
                 if ok_main and main and type(main.decode_with_overlay) == "function" then
-                    local ok_decode, mixed_results = pcall(main.decode_with_overlay,
+                    local ok_decode, mixed_results = pcall(mixed.decode, env.engine.context,
                         plan.raw, plan.overlay, true, nil)
                     if ok_decode and type(mixed_results) == "table" and #mixed_results > 0 then
                         results, mixed_plan = mixed_results, plan
@@ -330,8 +360,15 @@ function M.translator(input, seg, env)
 
     -- 双拼：候选字数不能超过用户输入的「音节数」。
     -- 例：`bm 在双拼里是 bian 一个音节，不能因为把 bian 切成 bi+an 而冒出「比按」这类全拼词。
+    local display = native_reverse and tiger_native_display
     local max_chars
     if scheme ~= "qp" and not mixed_plan then
+        if display and keymaps[scheme] then
+            local ok, n = pcall(display, "groups", input, keymaps[scheme].units)
+            if ok and n and n > 0 then max_chars = n end
+        end
+    end
+    if scheme ~= "qp" and not mixed_plan and not max_chars then
         local ok_pre, pre = pcall(double_preedit, input, scheme)
         if ok_pre and type(pre) == "string" then
             local groups = 0
@@ -340,7 +377,15 @@ function M.translator(input, seg, env)
         end
     end
 
-    for i = 1, #results do
+    if max_chars and native_reverse then
+        local ok, filtered = pcall(tiger_native_reverse, "filter", results, max_chars)
+        if ok and filtered then results, max_chars = filtered, nil end
+    end
+    local first = 1
+    if display and tiger_native_stream and not max_chars then
+        first = tiger_native_stream("reverse_candidate", results, seg.start, seg._end, input, env)
+    end
+    for i = first, #results do
         local item = results[i]
         local ok_len = true
         if max_chars then
@@ -348,10 +393,15 @@ function M.translator(input, seg, env)
             if n > max_chars then ok_len = false end
         end
         if ok_len then
-            local cand = Candidate("sentence", seg.start, seg._end, item.text,
-                candidate_comment(env, item))
-            -- 预编辑文本：始终显示用户实际输入的键（含音节 `），不做模型分词展示。
-            cand.preedit = "`" .. input
+            local cand
+            if display then
+                local ok, result = pcall(display, "reverse_candidate", item, seg.start, seg._end, input, env)
+                if ok then cand = result end
+            end
+            if not cand then
+                cand = Candidate("sentence", seg.start, seg._end, item.text, candidate_comment(env, item))
+                cand.preedit = "`" .. input
+            end
             yield(cand)
         end
     end
@@ -364,7 +414,8 @@ M.split_selectors = split_selectors
 M._engine_for_test = ensure_instance
 M._reset_for_test = function()
     instance = nil
-    params_applied = false
+    parameters = nil
+    configured = nil
     last_converted = nil
 end
 

@@ -129,7 +129,8 @@
 
 默认设置：
 
-- 提前上屏关闭。
+- 提前上屏开启（`tiger_sentence/option_defaults/tiger_sentence_early_commit: true`，
+  实测八句样本 111 键触发 18 次自动提交）。
 - 单字重码组句开启。
 - 按键纠错关闭。
 - 高频字最优码限制为前 1500 字。

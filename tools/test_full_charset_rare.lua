@@ -34,6 +34,27 @@ end
 
 -- 1. common 模式：不出现大字集生僻字
 chars.mode = "common"
+do
+    local path = os.tmpname()
+    local function reload(text)
+        local file = assert(io.open(path, "wb"))
+        assert(file:write(text))
+        assert(file:close())
+        return chars.reload(path)
+    end
+    local built_in = require("tiger_sentence_common_data")
+    local revision = chars.revision
+    check(not reload(built_in) and not reload(built_in .. "\n"), "内置表的末尾换行不应触发重建")
+    check(chars.revision == revision and chars.allows("吉") and not chars.allows("𠮷"), "常用字集加载不正确")
+    check(reload("𠮷") and not chars.allows("吉") and chars.allows("𠮷"), "自定义字集未生效")
+    check(not reload("\239\187\191\t𠮷　\r\n") and chars.revision == revision + 1, "BOM 和空白不改变字集")
+    for _, bad in ipairs({"\128", "\192\175", "\230\137", "\237\160\128", "\244\144\128\128"}) do
+        check(not reload("吉" .. bad) and chars.allows("𠮷") and not chars.allows("吉"), "非法 UTF-8 破坏字集")
+    end
+    check(reload(built_in .. "\n") and chars.revision == revision + 2, "切回默认表必须更新字集")
+    check(chars.allows("吉") and not chars.allows("𠮷"), "切回常用字集过滤错误")
+    os.remove(path)
+end
 chars.revision = chars.revision + 1
 local common_tqtq = ts.decode("tqtq")
 local common_gdk = ts.decode("gdk")

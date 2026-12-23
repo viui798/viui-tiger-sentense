@@ -1,0 +1,47 @@
+name: Tiger native merged module
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: rime/librime
+          ref: 1.16.0
+          path: librime
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: viui798/Tigcitr
+          ref: 4e7263307b426ba4b2a876a58e5a3365dad5ea33
+          path: tigcitr
+          sparse-checkout: plugin/tigerclaw/src/main/cpp/engine
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libboost-all-dev libyaml-cpp-dev libleveldb-dev libmarisa-dev libopencc-dev libgoogle-glog-dev libunwind-dev
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git base-devel mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-glog
+            mingw-w64-ucrt-x86_64-yaml-cpp mingw-w64-ucrt-x86_64-leveldb
+            mingw-w64-ucrt-x86_64-marisa mingw-w64-ucrt-x86_64-opencc
+          pacboy: toolchain:p cmake:p ninja:p
+      - if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash tools/fivegram/build_merged.sh
+      - if: runner.os == 'Linux'
+        run: bash tools/fivegram/build_merged.sh

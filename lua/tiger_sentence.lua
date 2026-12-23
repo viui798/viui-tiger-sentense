@@ -840,6 +840,33 @@ local function ensure_lexicon(env)
     return lexicon_state
 end
 
+-- 原生路径只需 high_freq_limit 与 learning_rules 对齐自学习 mode 键，
+-- 不构建 14 万行 Lua 词库（避免 Squirrel 1.1.2 大 Lua 堆导致每键 GC 飙升）。
+function lexicon_state.ensure_metadata(env)
+    if lexicon_state.built then return lexicon_state end
+    if lexicon_state.high_freq_limit == nil then
+        local limit = configured_high_freq_limit(env)
+        lexicon_state.high_freq_limit = limit == nil and default_high_freq_limit or limit
+    end
+    if lexicon_state.learning_rules == nil then
+        local c = read_data_file("tiger_sentence.codes.txt") or ""
+        local r = read_data_file("tiger_sentence.char_ranks.txt") or ""
+        local w = read_data_file("tiger_sentence.full_code_whitelist.txt") or ""
+        local data = c .. "\0" .. r .. "\0" .. w
+        -- 旧版插件没有此入口。自学习文件沿用原有的 16 位规则标识。
+        if type(tiger_native_learning_hash) == "function" then
+            local ok, id = pcall(tiger_native_learning_hash, data)
+            if ok and type(id) == "string" and #id == 16 and id:match("^[0-9a-f]+$") then
+                lexicon_state.learning_rules = id
+            end
+        end
+        if not lexicon_state.learning_rules then
+            lexicon_state.learning_rules = learning.hash(data)
+        end
+    end
+    return lexicon_state
+end
+
 local function data_status()
     return {
         built = lexicon_state.built,
@@ -4135,11 +4162,12 @@ local function try_early_commit(env)
 
     -- The first four raw encoding keys are never counted as stable evidence.
     local full_raw = state.committed_raw .. live_raw
-    if #full_raw <= 4 then
+    if #full_raw <= 4 or full_raw:match("^[Ss]+%d") or not full_raw:match("^[a-z;'0-9]+$") then
         reset_early_evidence(state)
         save_transient_state(context, state, env)
         return
     end
+    ensure_lexicon(env)
 
     local generation = model_generation
     if correction.enabled then
@@ -4295,7 +4323,20 @@ end
 -- shared with the translator; pending confirmations never cross contexts.
 local function learning_selection(env, state)
     local context = env.engine.context
-    local raw = state.committed_raw .. live_input(context)
+    local live = live_input(context)
+    local raw = state.committed_raw .. live
+    if raw == "" then return nil, nil, raw end
+    if live == "" and state.buffered_text ~= "" then
+        return {text=state.committed_text, path={raw_length=#state.committed_raw}}, nil, raw
+    end
+    if raw:match("^[Ss]+%d") or not raw:match("^[a-z;'0-9]+$") then
+        return nil, nil, raw
+    end
+    if context:get_property("_claw_feedback_ready") == "1" and live ~= "" and
+        context:get_property("_tiger_native_raw") == live then
+        return nil, nil, raw
+    end
+    ensure_lexicon(env)
     local composition = context.composition
     local segment = composition and not composition:empty() and composition:back()
     local target = segment and segment.selected_index or 0
@@ -4535,7 +4576,11 @@ local function processor(key_event, env)
     end
     env._character_revision = characters.revision
     configure_memory(env)
-    ensure_lexicon(env)
+    if ctx:get_option("tiger_native") and ctx:get_property("_claw_enabled") == "1" and not lexicon_state.built then
+        lexicon_state.ensure_metadata(env)
+    else
+        ensure_lexicon(env)
+    end
     local context = env.engine.context
     set_allow_duplicate_single(context)
     local learned = prepare_learning(env, true)
@@ -4629,6 +4674,7 @@ local function processor(key_event, env)
             confirm = segment and (segment.selected_index or 0) ~= 0
         end
         if confirm then
+            ensure_lexicon(env)
             local composition = context.composition
             local segment = composition and not composition:empty() and composition:back()
             local target = segment and segment.selected_index or 0
@@ -4687,8 +4733,13 @@ local function processor(key_event, env)
             save_transient_state(context, state, env)
         end
         context:push_input(ch)
-        if is_letter and try_empty_code_commit(env, state, full_before, ch) then
-            return 1
+        if is_letter then
+            if not (full_before:match("^[Ss]+%d") or not (full_before .. ch):match("^[a-z;'0-9]+$")) then
+                ensure_lexicon(env)
+                if try_empty_code_commit(env, state, full_before, ch) then
+                    return 1
+                end
+            end
         end
         try_early_commit(env)
         return 1
@@ -4881,6 +4932,40 @@ end
 
 local M = {}
 
+-- 供原生 Claw 引擎拉取个人词库（自造词/降权词）与自学习快照。
+-- 仅在未装入/变更时按需调用，不增加主 chunk 局部变量。
+function M.claw_snapshot(env, version)
+    local ctx = env.engine.context
+    characters.activate(ctx)
+    lexicon_state.ensure_metadata(env)
+    set_allow_duplicate_single(ctx)
+    local live = prepare_learning(env)
+    if live.store and not live.store.db then return false end
+    local index = live.store and live.store.index
+    if env._claw_index == index and env._claw_version == version and
+       env._claw_mode == live.mode and ctx:get_property("_claw_revision") ~= "" then
+        return true
+    end
+    local rows = {live.mode, tostring(supplement.user_word_reward)}
+    local function row(...)
+        local fields = {...}
+        for _, v in ipairs(fields) do
+            assert(not tostring(v):find("[%z\t\r\n]"))
+        end
+        rows[#rows + 1] = table.concat(fields, "\t") .. "\t"
+    end
+    for _, entry in ipairs(zaoci_bridge.entries() or {}) do
+        row(supplement.demoted(entry.code, entry.word) and "D" or "W", entry.code, entry.word)
+    end
+    for _, e in ipairs(live.store and live.store.events or {}) do
+        if e.mode == live.mode then row(e.levels, e.code, e.text, e.context or "") end
+    end
+    ctx:set_property("_claw_data", table.concat(rows, "\n"))
+    ctx:set_property("_claw_revision", tostring((tonumber(ctx:get_property("_claw_revision")) or 0) + 1))
+    env._claw_index, env._claw_version, env._claw_mode = index, version, live.mode
+    return true
+end
+
 -- 纠错候选的注释符号（默认 ✨）。可在方案里用 tiger_sentence/correction_mark
 -- 覆盖，例如把 custom.yaml 写成：
 --   patch:
@@ -4909,6 +4994,16 @@ function correction_mark_state.get(env)
 end
 
 local function translator(input, seg, env)
+    local context = env.engine.context
+    -- 原生引擎已接管本次虎码翻译（含普通虎码 _tiger_native_raw 与 s+数字 _tiger_native_sentence_done），
+    -- 避免在候选不足一页或按键委托瞬间触发 ensure_lexicon 把 9 MB Lua 码表载入堆内存。
+    if context:get_property("_tiger_native_raw") == input or
+        context:get_property("_tiger_native_sentence_done") == input then
+        return
+    end
+    -- 混输已经由 dispatch 解码，避免为含反引号的串重复装入虎码词库。
+    if tiger_native_query and input:find("`", 1, true) and
+        context:get_option("tiger_native") then return end
     -- 删词输入（编码 + ``/``）由 tiger_zaoci 负责，整句不参与，
     -- 否则整句候选会混进删词列表（那些候选删不掉）。
     if input:match("^[a-z]+/$") then return end
@@ -4920,13 +5015,20 @@ local function translator(input, seg, env)
         seg:has_tag("yin_qp") or seg:has_tag("yin_zrm") or
         seg:has_tag("yin_mspy") or seg:has_tag("yin_sogou") or
         seg:has_tag("zaoci") or seg:has_tag("yin_full") or seg:has_tag("kf") or
-        seg:has_tag("punct") or seg:has_tag("shijian2") or
+        -- 回删到只剩暂存前缀时，内部标记 "~" 同时带有 abc 和 punct 标签。
+        (seg:has_tag("punct") and not (input == "~" and seg.start == 0 and
+            buffered_text(context) ~= "")) or seg:has_tag("shijian2") or
         seg:has_tag("expression") then
+        return
+    end
+    -- 含小数点或非虎码字符（如 s3.14 / s0.5 / //1 / =1+2）不可能产生虎码候选，
+    -- 在 ensure_lexicon 之前短路，避免无谓加载 Lua 词库。
+    if not input:match("^[a-z;'0-9]+$") and
+        not (input:sub(1, 1) == "~" and seg.start == 0 and buffered_text(context) ~= "") then
         return
     end
     configure_memory(env)
     ensure_lexicon(env)
-    local context = env.engine.context
     local state = sentence_state(context, env)
     set_allow_duplicate_single(context)
     prepare_learning(env)
@@ -5329,7 +5431,10 @@ M.options = {};
         udpf_switch = false,
         yin = true,
         pinyin_no_model = false,
-        repeat_z = false
+        repeat_z = false,
+        -- 原生五阶引擎（可选加速）：只在用户目录装了 libtiger-native.dylib
+        -- 时才有意义。默认关；缺插件时开着也无害，组件不存在即自动走 Lua。
+        tiger_native = false
     }
     -- radio 组按「选中档的 option 名」保存；首次默认见 default 字段。
     local groups = {
@@ -5514,7 +5619,8 @@ M.options = {};
                 save_locks(ctx, {})
                 env._tiger_sentence_transient = nil
                 if env._tiger_learning then env._tiger_learning.pending, env._tiger_learning.baseline = {}, nil end
-                ensure_lexicon(env)
+                -- 原生路径无需创建 Lua 词库，首次 Lua 解码会按当前字集加载。
+                if lexicon_state.built then ensure_lexicon(env) end
                 if ctx.refresh_non_confirmed_composition then ctx:refresh_non_confirmed_composition() end
                 return
             end

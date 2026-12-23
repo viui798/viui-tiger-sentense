@@ -89,13 +89,20 @@ function M.parse(data, valid, include)
 end
 function M.open(name)
     assert(type(name)=='string' and name~='' and not name:find('[/\\:%z]') and name:sub(1,1)~='.', '无效的自学习文件名')
-    assert(type(LevelDb)=='function', '缺少跨进程学习文件锁')
     local root = rime_api and rime_api.get_user_data_dir and rime_api.get_user_data_dir()
     assert(root and root~='', '无法取得Rime用户目录')
-    -- LevelDb owns only the process lock. Learning records live exclusively in
-    -- the named text file; no opaque data database or exported mirror is read.
-    local guard = LevelDb('自学习锁-' .. name)
-    assert(guard and guard:open(), '自学习文件正在被其他进程使用')
+    -- Both paths lock the same LevelDB LOCK file. Only an unavailable native
+    -- lock (nil) can fall back. A busy lock (false) must block journal access.
+    local guard
+    if type(tiger_native_learning_lock) == 'function' then
+        guard = tiger_native_learning_lock(name)
+    end
+    if guard == nil then
+        assert(type(LevelDb)=='function', '缺少跨进程学习文件锁')
+        guard = LevelDb('自学习锁-' .. name)
+        assert(guard and guard:open(), '自学习文件正在被其他进程使用')
+    end
+    assert(guard, '自学习文件正在被其他进程使用')
     local path = root .. '/' .. name .. '.txt'
     local db = {path=path, guard=guard, expected=0, separate=false}
     function db:close() if self.guard then self.guard:close(); self.guard=nil end end

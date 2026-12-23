@@ -32,12 +32,16 @@ local function user_dir()
     return nil
 end
 
-local function load_frequency()
+local function load_frequency(native)
     if freq_loaded then return freq end
     freq_loaded, freq = true, {}
     local directory = user_dir()
     if not directory then return freq end
     freq_path = directory .. "/reverse_freq.txt"
+    if native and tiger_native_reverse then
+        local ok, data = pcall(tiger_native_reverse, "load", MAX_COUNT)
+        if ok and data then freq = data; return freq end
+    end
     local handle = io.open(freq_path, "rb")
     if not handle then return freq end
     for line in handle:lines() do
@@ -113,8 +117,17 @@ end
 
 -- translator 侧：登记本次反查段，返回排好序的候选。
 function M.rank_for(env, code, items)
-    local counts = load_frequency()[code]
+    local native = tiger_native_frequency and env.engine.context:get_option("tiger_native")
+    local all = load_frequency(native)
     local first = items[1] and items[1].text
+    if native then
+        local ok, texts, ranked = pcall(tiger_native_frequency, "rank", all, code, items)
+        if ok and ranked then
+            pending_by_engine[engine_key(env)] = { code = code, texts = texts, first = first, native = true, counts = all }
+            return ranked
+        end
+    end
+    local counts = all[code]
     local ranked = counts and rank(items, counts) or items
     local texts = {}
     for i = 1, #ranked do texts[ranked[i].text] = true end
@@ -126,29 +139,72 @@ function M.clear_pending(env)
     pending_by_engine[engine_key(env)] = nil
 end
 
+local function process_commit(pending, input, committed)
+    -- 只有「主动选了非首选」才记一次：直接空格选首选不需要调频，
+    -- 也避免把「打拼音看虎码」的随手首选误记成偏好。
+    local accept
+    if pending.native and tiger_native_reverse then
+        local ok, value = pcall(tiger_native_reverse, "accept", pending, input, committed)
+        if ok then accept = value end
+    end
+    if accept == nil then
+        accept = input:find("`", 1, true) and pending.texts[committed] and committed ~= pending.first
+    end
+    if accept then
+        if pending.native and tiger_native_frequency then
+            local ok, changed = pcall(tiger_native_frequency, "record", freq, pending.code, committed, MAX_COUNT)
+            if ok and changed then
+                if tiger_native_reverse and freq_path then
+                    local saved, done = pcall(tiger_native_reverse, "save", freq)
+                    if saved and done then return end
+                end
+                save_frequency()
+                return
+            end
+        end
+        record(pending.code, committed)
+    end
+end
+
 function M.init(env)
     if env.conn then return end
     local context = env.engine.context
     if not context or not context.commit_notifier then return end
-    env.conn = context.commit_notifier:connect(function(ctx)
+    local function fallback(ctx)
         local key = engine_key(env)
         local pending = pending_by_engine[key]
         if not pending then return end
         pending_by_engine[key] = nil
         local input = ctx.input or ""
-        if not input:find("`", 1, true) then return end
         local committed = ""
         pcall(function() committed = ctx:get_commit_text() or "" end)
-        -- 只有「主动选了非首选」才记一次：直接空格选首选不需要调频，
-        -- 也避免把「打拼音看虎码」的随手首选误记成偏好。
-        if pending.texts[committed] and committed ~= pending.first then
-            record(pending.code, committed)
+        process_commit(pending, input, committed)
+    end
+    if tiger_native_listener then
+        local ok, conn = pcall(tiger_native_listener, "connect", context.commit_notifier,
+            pending_by_engine, engine_key(env), process_commit, fallback, save_frequency, MAX_COUNT)
+        if ok and conn then
+            env.conn, env.native_listener = conn, tiger_native_listener
+            return
         end
-    end)
+    end
+    local callback = fallback
+    if tiger_native_commit_callback then
+        local ok, fn = pcall(tiger_native_commit_callback, pending_by_engine,
+            engine_key(env), process_commit, fallback)
+        if ok and type(fn) == "function" then callback = fn end
+    end
+    env.conn = context.commit_notifier:connect(callback)
 end
 
 function M.fini(env)
-    if env.conn then env.conn:disconnect(); env.conn = nil end
+    if not env.conn then return end
+    local ok, done
+    if env.native_listener then
+        ok, done = pcall(env.native_listener, "disconnect", env.conn)
+    end
+    if not (ok and done) then env.conn:disconnect() end
+    env.conn, env.native_listener = nil, nil
 end
 
 function M.func()
