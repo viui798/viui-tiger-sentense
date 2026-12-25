@@ -4574,13 +4574,14 @@ local function processor(key_event, env)
     local shortcut = config and type(config.get_string) == "function" and config:get_string("tiger_sentence/character_set_shortcut") or "Control+j"
     if config and not ctx:get_option("ascii_mode") and (type(config.get_bool) ~= "function" or config:get_bool("tiger_sentence/character_set_shortcut_enabled") ~= false) and
         key_event:repr() == shortcut then
-        if not env._character_held then
-            env._character_held = key_event.keycode
-            local full = ctx:get_option("tiger_sentence_characters_full")
-            ctx:set_option(full and "tiger_sentence_characters_common" or "tiger_sentence_characters_full", true)
-        end
+        -- 部分前端（如 macOS 鼠须管）不向处理器转发按键松开事件，不能用 _character_held
+        -- 拦截下一次按下，否则 Ctrl+J 切到全字集后无法再切回常用字集。
+        env._character_held = key_event.keycode
+        local full = ctx:get_option("tiger_sentence_characters_full")
+        ctx:set_option(full and "tiger_sentence_characters_common" or "tiger_sentence_characters_full", true)
         return 1
     end
+    env._character_held = nil
     characters.activate(ctx)
     if live_input(ctx) == "" and rime_api and rime_api.get_user_data_dir then
         characters.reload(rime_api.get_user_data_dir() .. "/tiger_sentence.common_characters.txt")
@@ -5654,9 +5655,28 @@ M.options = {};
             end
             local group = group_of[name]
             if group then
-                -- Radio groups may deselect before selecting. Persist only the
-                -- positive selection, never an intermediate empty group.
-                if not ctx:get_option(name) then return end
+                -- Radio groups may deselect before selecting; however key_binder's
+                -- toggle: s2t turns s2t off without turning s2s on, leaving the group
+                -- empty. Fall back to group.default (e.g. s2s) and persist it.
+                if not ctx:get_option(name) then
+                    local any = false
+                    for _, member in ipairs(group.options) do
+                        if ctx:get_option(member) then any = true; break end
+                    end
+                    if any then return end
+                    local fallback = group.default
+                    live.syncing = true
+                    apply_group(ctx, group, fallback)
+                    live.syncing = false
+                    if store.groups[group.path] == fallback then return end
+                    store.groups[group.path] = fallback
+                    store.revision = store.revision + 1
+                    save_store(store, ctx)
+                    return
+                end
+                live.syncing = true
+                apply_group(ctx, group, name)
+                live.syncing = false
                 if store.groups[group.path] == name then return end
                 store.groups[group.path] = name
                 store.revision = store.revision + 1

@@ -212,7 +212,9 @@ key_binder:
     - { accept: "Control+p", toggle: pinyin, when: composing }  # 拼音切换
     # 10.30：上游 1.6.20261030.1 用 Ctrl+J 切字集（常用/全字集），且处理器排在
     # key_binder 之前；虎整句的拆字注释改到 Ctrl+Shift+J，避免被字集开关吃掉。
-    - { accept: "Control+Shift+j", toggle: chaifen, when: composing }  # 拆字滤镜开关（Ctrl+J 已被字集占用）
+    # 同时绑定大写 J 与小写 j，兼容 macOS 鼠须管 / Windows 小狼毫等不同前端的 keysym。
+    - { accept: "Control+Shift+J", toggle: chaifen, when: composing }  # 拆字滤镜开关
+    - { accept: "Control+Shift+j", toggle: chaifen, when: composing }  # 拆字滤镜开关（小写兼容）
     - { accept: "Control+i", toggle: emoji_cn, when: composing }  # emoji开关
     - { accept: "Control+q", toggle: yin, when: composing }  # 拼音反查开关
     - { accept: "Control+u", toggle: charset_comment_filter, when: composing }  # Unicode字符集切换

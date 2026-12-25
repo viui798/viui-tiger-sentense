@@ -138,8 +138,33 @@ function M.init(env)
     if live.syncing then return end
     local group = group_of[name]
     if group then
-      -- radio 组可能先取消再选中，只记正选择。
-      if not ctx:get_option(name) then return end
+      -- key_binder 的 toggle: s2t 把当前成员关成 false 时，radio 组会变空；
+      -- 若组内已无任何 true 成员，自动回落到默认成员（如 s2s）并持久化。
+      if not ctx:get_option(name) then
+        local any = false
+        for _, member in ipairs(group.options) do
+          if ctx:get_option(member) then any = true; break end
+        end
+        if any then return end
+        local fallback = group.default
+        live.syncing = true
+        if group.members[fallback] and not ctx:get_option(fallback) then
+          ctx:set_option(fallback, true)
+        end
+        live.syncing = false
+        if store.groups[group.path] == fallback then return end
+        store.groups[group.path] = fallback
+        store.revision = store.revision + 1
+        save_store(store)
+        return
+      end
+      live.syncing = true
+      for _, member in ipairs(group.options) do
+        if member ~= name and ctx:get_option(member) then
+          ctx:set_option(member, false)
+        end
+      end
+      live.syncing = false
       if store.groups[group.path] == name then return end
       store.groups[group.path] = name
       store.revision = store.revision + 1
