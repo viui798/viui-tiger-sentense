@@ -61,7 +61,14 @@ local function ensure_instance()
     local main_path = self_path and
         self_path:gsub("tiger_sentence_pinyin%.lua$", "tiger_sentence.lua") or
         "tiger_sentence.lua"
-    local engine = dofile(main_path)
+    -- 隔离 tiger_sentence_correction 单例：dofile 加载第二实例时会在 correction 表上
+    -- 挂载闭包（finish/publish/set_level），若与主实例共享同一张表，会劫持主实例的
+    -- 虎码纠错到拼音码表，并让主实例的纠错开关污染拼音反查。
+    local saved_correction = package.loaded["tiger_sentence_correction"]
+    package.loaded["tiger_sentence_correction"] = nil
+    local ok_load, engine = pcall(dofile, main_path)
+    package.loaded["tiger_sentence_correction"] = saved_correction
+    if not ok_load then error(engine) end
     engine.set_data_file_override({
         ["tiger_sentence.codes.txt"] = "dicts/pinyin.qp.codes.txt",
         ["tiger_sentence.char_ranks.txt"] = false,

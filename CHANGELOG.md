@@ -4,6 +4,7 @@
 
 ## v0.3.30（2026-12-25）
 
+- 修复纯 Lua 模式下触发拼音反查后虎整句按键纠错失效的问题：`lua/tiger_sentence_pinyin.lua` 加载第二实例时隔离 `package.loaded["tiger_sentence_correction"]`，避免第二实例覆写主实例的纠错闭包或反向污染拼音反查候选。
 - 虎整句首次默认改为开启原生引擎（`tiger_native: true`，未装插件时自动无害回退 Lua）与按编码回删（`tiger_sentence_backspace_unit: code`）；已有用户仍保留各自的 `tiger_sentence.options.yaml` 偏好。
 - `custom_phrase.txt` 中的自造单字（如生僻字、繁体字）在「常用字集」模式下自动豁免常用字白名单过滤（原生 Claw 与 Lua 双路径同步生效），无需再手动修改 `tiger_sentence.common_characters.txt`。
 - 修复深度审计发现的多处高/中/低危 bug：
