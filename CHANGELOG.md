@@ -2,8 +2,10 @@
 
 本文件记录「芝士虎整」方案包的主要更新。虎整句方案版本见 `tiger_sentence.schema.yaml` 中 `schema.version`（当前 `1.6.20261030.1`，基于上游 `1.6.20261030.1` / `e86ceeb` 发布）。
 
-## v0.3.30（2026-12-23）
+## v0.3.30（2026-12-25）
 
+- 虎整句首次默认改为开启原生引擎（`tiger_native: true`，未装插件时自动无害回退 Lua）与按编码回删（`tiger_sentence_backspace_unit: code`）；已有用户仍保留各自的 `tiger_sentence.options.yaml` 偏好。
+- `custom_phrase.txt` 中的自造单字（如生僻字、繁体字）在「常用字集」模式下自动豁免常用字白名单过滤（原生 Claw 与 Lua 双路径同步生效），无需再手动修改 `tiger_sentence.common_characters.txt`。
 - 修复深度审计发现的多处高/中/低危 bug：
   - 原生 `s+数字` 边界：收紧 `digit_spelling` 为 `^s+\d+(\.\d*)?$`，修复 `s.` 与 `s3.14.` 被吞入编码区导致无法输出「说。」/「三点一四。」的回归，补齐 `ss1` 路径并要求 Claw 无提前上屏残留前缀；`openIndex` 改按 `FileStamp` 缓存以支持热更新索引。
   - 拆字与辅助滤镜：`lua/chaifen.lua` 增加 `ReverseLookup` 失败重试、YAML 兜底剥离 CRLF 回车符、仅在反查段判断 `_G.tiger_mixed_active`、保留上游已有注释（`✨`/`〔自造词〕`/拼音），并补齐虎单/虎词 `ZH.tags_match` 的 `env._cf_seg` 兜底；`lua/tiger_sentence_aux_filter.lua` 修复 `tags_match` 时序与过期段残留；`lua/db.lua` 补齐五种反查打法 tag 识别并修复切方案重码库单例未重置。

@@ -84,6 +84,7 @@ struct BaseResources {
   std::shared_ptr<const Dictionary> extra;
   std::shared_ptr<const MappedSentenceSupplement> supplement;
   std::shared_ptr<const SentenceLexicalPrior> prior;
+  SentenceLexicon::Characters commonChars, whitelistChars;
   std::filesystem::path root;
   FileStamp commonStamp{}, whitelistStamp{}, priorStamp{};
 
@@ -99,9 +100,10 @@ struct BaseResources {
     auto currentWhitelist = fileStamp(whitelist);
     if (!lexicon || lexicon->dictionary() != dict ||
         currentCommon != commonStamp || currentWhitelist != whitelistStamp) {
+      whitelistChars = chars(whitelist);
+      commonChars = full ? SentenceLexicon::Characters{} : chars(common);
       lexicon = std::make_shared<SentenceLexicon>(
-          dict, sentenceTopCharacters(1500), chars(whitelist),
-          full ? SentenceLexicon::Characters{} : chars(common));
+          dict, sentenceTopCharacters(1500), whitelistChars, commonChars);
       commonStamp = currentCommon;
       whitelistStamp = currentWhitelist;
     }
@@ -140,7 +142,26 @@ struct DecoderResources {
                                const Personal &data, bool sameWords) {
     sharedBase.refresh(dir, full);
     if (base != sharedBase.lexicon || !sameWords) {
-      lexicon = SentenceLexicon::withAddedWords(sharedBase.lexicon, data.words);
+      auto target = sharedBase.lexicon;
+      // 用户主动写入 custom_phrase.txt 的自造单字（如生僻字/繁体字）不受常用字集过滤。
+      if (!full && !sharedBase.commonChars.empty() && !data.words.empty()) {
+        SentenceLexicon::Characters extraChars;
+        for (const auto &entry : data.words) {
+          for (const auto &text : entry.candidates) {
+            if (wordTextElements(text).size() == 1 &&
+                !sharedBase.commonChars.count(text))
+              extraChars.insert(text);
+          }
+        }
+        if (!extraChars.empty()) {
+          auto extended = sharedBase.commonChars;
+          extended.merge(extraChars);
+          target = std::make_shared<SentenceLexicon>(
+              sharedBase.lexicon->dictionary(), sentenceTopCharacters(1500),
+              sharedBase.whitelistChars, std::move(extended));
+        }
+      }
+      lexicon = SentenceLexicon::withAddedWords(target, data.words);
       base = sharedBase.lexicon;
     }
     return sharedBase;

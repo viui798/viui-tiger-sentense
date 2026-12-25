@@ -79,9 +79,9 @@ switches: # 0 默认关，1 默认开
     states: [ 简体, 通繁, 港繁, 臺繁 ]
   - name: repeat_z  # ;z 重复上次上屏（默认关）
     states: [ 重复关, 重复开 ]
-  # 原生五阶引擎（可选加速，默认关）。只在用户目录装了 libtiger-native.dylib
-  # 且方案接入了 tiger_native_translator / tiger_native_processor 时才有组件；
-  # 缺组件、缺插件、librime 版本不符都自动走 Lua。Claw 版支持提前上屏与个人
+  # 原生五阶引擎（可选加速，默认开）。只在用户目录装了 libtiger-native.dylib
+  # 且方案接入了 tiger_native_translator / tiger_native_processor 时才会启用；
+  # 缺组件、缺插件、librime 版本不符都自动无害回退到 Lua。Claw 版支持提前上屏与个人
   # 词库；独立抽取版与提前上屏互斥。详见 native/README.md。
   - name: tiger_native
     states: [ Lua 整句, 原生整句 ]
@@ -174,7 +174,7 @@ tiger_sentence:
     # D89-r3：旧布尔开关仅用于兼容旧前端按钮；false = 关，true 映射到「中」。
     # 首次没有保存偏好时默认关闭（按键纠错关）。
     # code / character / code_then_character; saved choices take precedence.
-    tiger_sentence_backspace_unit: character
+    tiger_sentence_backspace_unit: code
     tiger_sentence_key_correction: false
     # 可选：首次默认档位覆盖 off / weak / medium / strong（想默认开启时取消注释）
     # tiger_sentence_correction_level: off
@@ -185,6 +185,7 @@ tiger_sentence:
     charset_comment_filter: false
     udpf_switch: false
     yin: true
+    tiger_native: true
   # 学习已提交候选的纠正（直接点选与 Tab 选择）
   tab_learning: true
   # 提前上屏与空码自动上屏共用的最短保留编码数；0 表示不额外限制。

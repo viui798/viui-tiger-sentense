@@ -12,7 +12,7 @@
 以及一批辅助功能（造词、反查、简繁、快符、拆字、Emoji、Unicode、计算器、时间日期、输入统计）
 整合到同一套 Rime 用户目录里。
 
-- 当前版本：**v0.3.30**（2026-12-23）
+- 当前版本：**v0.3.30**（2026-12-25）
 - 上游许可与授权记录：[`docs/上游授权与来源.md`](docs/上游授权与来源.md)
 - 虎整句上游：`1.6.20261030.1`（源码 `e86ceeb`）
 - 语言模型：TCSKNM03 五阶 Q8，405,663,171 字节，SHA-256 `756f6c92…ab8681`
@@ -104,7 +104,7 @@
 | **全字集分页索引** | 切「全字集」时 `ensure_lexicon` 通过 metatable 按需叠加 `models/tiger_rare.*` 生僻字索引（常用字集零开销）。混输 3 字母合成码在 10 万字全字集下也无冲突；改动前先跑 `tools/test_full_charset_rare.lua` 与 `tools/test_tiger_mixed.lua` |
 | **`Ctrl+J`** | 上游 1.6.20261030.1 用它切字集（常用/全字集）。**虎整句的拆字已改到 `Ctrl+Shift+J`**；虎单/虎词仍是 `Ctrl+J` |
 | **speller** | 本仓库 `alphabet` 比上游多 `/`（统计指令）、`delimiter` 多 `'`（反查）、`auto_select: true`（快符）——这是有意的扩展，不要改回上游值 |
-| **默认行为（上游标准）** | 常用字集、回删整字、首次 Tab 选第二项、纠错默认关闭 |
+| **默认行为** | 常用字集、回删编码（`code`）、原生引擎默认开（缺插件自动回退 Lua）、首次 Tab 选第二项、纠错默认关闭 |
 | **纠错注释** | 默认 ✨，可用 `tiger_sentence/correction_mark` 覆盖（见 `lua/tiger_sentence.lua` 的 `correction_mark_state`） |
 | **造词桥接** | `zaoci_bridge` 在 `tiger_sentence.lua` 里，负责自造词参与组句/调频；合并上游时**必须保留** |
 | **主题/个人配置** | `squirrel.custom.yaml`、`docs/CORRECTION_*.md`、`docs/EARLY_EVIDENCE_GATE.md` 被 `.gitignore` 排除，不要提交 |

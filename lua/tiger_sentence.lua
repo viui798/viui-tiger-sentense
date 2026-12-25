@@ -424,7 +424,8 @@ local function build_lexicon_index(entries, character_ranks, high_freq_limit, wh
         for index = 1, #texts do
             local text = texts[index]
             local is_user = user_marks and user_marks[code .. "\0" .. text] or nil
-            local visible = characters.allows(text)
+            -- 用户主动写入 custom_phrase.txt 的自造字/词不受常用字集过滤，也不受非主码限制。
+            local visible = is_user or characters.allows(text)
             local rank
             if is_user then
                 -- 自造词排在第一位，但不占用词典的序号：词典条目保持原有
@@ -440,7 +441,7 @@ local function build_lexicon_index(entries, character_ranks, high_freq_limit, wh
                 or not common
                 or not common[text]
                 or whitelist[text] == true
-            if visible and (allow_non_primary or primary[text] == code) then
+            if visible and (is_user or allow_non_primary or primary[text] == code) then
                 allowed[#allowed + 1] = {
                     t = text,
                     r = rank,
@@ -5448,8 +5449,8 @@ M.options = {};
         pinyin_no_model = false,
         repeat_z = false,
         -- 原生五阶引擎（可选加速）：只在用户目录装了 libtiger-native.dylib
-        -- 时才有意义。默认关；缺插件时开着也无害，组件不存在即自动走 Lua。
-        tiger_native = false
+        -- 时才会启用。默认开；缺插件时无害，组件不存在即自动回退到 Lua。
+        tiger_native = true
     }
     -- radio 组按「选中档的 option 名」保存；首次默认见 default 字段。
     local groups = {
