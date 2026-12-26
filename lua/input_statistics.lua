@@ -115,19 +115,11 @@ local splitorLen = 10 -- ♡ 少点花，一行刚好
 local splitorChar = '🌸'
 -- local splitor = string.rep("─", splitorLen)
 local splitor = string.rep(splitorChar, splitorLen)
--- 记录前一次的code字符
-local lastCode = ''
-local keyTouchCnt = 0 --记录编码键按下次数
--- 精确计数（提前上屏会清空 input，不能用 input 反推）：
---   proc_* 由链首 processor 累计；capture 从 commit_history 差量结算上屏单元。
-local proc_keys, proc_code = 0, 0
-local round_start_ts, last_key_ts = nil, nil
-local round_active = false
-local pending_raw_chars = 0
-local capture_snapshot = nil
--- 上一次真正上屏的时刻（毫秒），只给「生字词」判定用。
--- 不能拿 avgSpdInfo.commitTime 代替：它会被 translator 的空闲重置改写，语义不稳定。
-local last_commit_ms = nil
+-- 同一方案的多个窗口共享累计值，各自保存本轮击键和上屏历史。
+local accounts, sessions = {}, {}
+local next_session = 0
+local function new_account(schema_id, schema_name)
+local reset_generation = 0
 
 -- 毫秒时间：os.time() 只有秒精度，机器速度的输入会被算成 720+ 字/分
 local function now_ms()
@@ -135,21 +127,18 @@ local function now_ms()
 	return os.time() * 1000
 end
 
--- 统计口径参数
--- 单轮样本的合理性：短于 0.3s（一两键）噪声太大；单字耗时超过 3s（≈20 字/分）
--- 基本是思考/选词停顿，不是打字速度；400 字/分以上按非人类速度丢弃。
--- 旧存档里被「挂着候选窗发呆」污染的超长样本由同一套规则清掉。
+local IDLE_MS, WINDOW_MS = 5000, 10000
+-- 下列阈值仅用于清洗旧版存档，新测速不丢弃短码。
 local MIN_SAMPLE_S = 0.3
 local MAX_SAMPLE_S = 300
 local MAX_SAMPLE_PER_CHAR_S = 3
 local MAX_SAMPLE_SPD = 400
--- 每个周期只保留最近 120 个样本（10s 极速窗口够用）。平均速度另用 avgGapSum /
--- avgCntSum 按全周期累计，不因截尾变成滑动平均；旧存档能涨到 1MB+ 就是数组无限增长。
+-- 旧样本只保留尾部，避免旧档无限增长。
 local AVG_TAIL_KEEP = 120
 -- 生词判定门限（毫秒）
 local BOGGLE_MS = boggleThd_s * 1000
 
--- 一个速度样本是否可信（写入和清洗历史共用同一套规则）
+-- 旧版速度样本是否可信
 local function valid_sample(gap, cnt)
 	if not gap or not cnt or gap <= 0 or cnt <= 0 then return false end
 	local spd = cnt / gap * 60
@@ -157,12 +146,10 @@ local function valid_sample(gap, cnt)
 		and gap <= math.max(3, cnt * MAX_SAMPLE_PER_CHAR_S)
 end
 
--- 一轮（一个上屏单元）结束：清空计键与缓冲，下一键重新计时。
-local function reset_round()
-	proc_keys, proc_code = 0, 0
-	pending_raw_chars = 0
-	round_active = false
-	round_start_ts = nil
+-- 单次提交清空计码，连续输入的时钟和滚动窗口跨提交保留。
+local function reset_round(r)
+	r.events, r.code, r.pending = {}, 0, ""
+	r.before_append, r.edited, r.redirect, r.trigger = nil, false, nil, nil
 end
 
 -- 标记log版本
@@ -173,22 +160,10 @@ local reportStyle = 0
 -- 下面的信息是自动获取的
 local software_name = rime_api.get_distribution_code_name()
 local software_version = rime_api.get_distribution_version()
-local schema_name
-local active_schema_id
 local quotes_loaded = false
 
--- 一个数据结构体，用于处理平均速度统计临时数据
-local avgSpdInfo = {
-	startTime = 0,               -- 如果正在记录，这里是开始的时间
-	clickTime = 0,               -- 上次按键时间，通过记录按键间隔，判断是否输入超时
-	commitTime = 0,              -- 这是最近一次上屏的时间
-	gapThd = 5,                  -- 如果此次按键距离前一次按键的时间大于此门限值，则重新开始计时
-	count = 0,                   -- 记录期间，上屏的字数
-	codeLen = 0,                 -- 记录期间，输入的编码数量
-}
-
 -- 初始化统计表（若未加载）
-local input_stats = input_stats or {
+local input_stats = {
 	daily = { count = 0, length = 0, fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }, ts = 0, lengths = {}, codeLengths = {}, avgGaps = {}, avgCnts = {}, keyTouchCnt = 0, totalCodeLenWithoutSpace = 0 },
 	weekly = { count = 0, length = 0, fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }, ts = 0, lengths = {}, codeLengths = {}, avgGaps = {}, avgCnts = {}, keyTouchCnt = 0, totalCodeLenWithoutSpace = 0 },
 	monthly = { count = 0, length = 0, fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }, ts = 0, lengths = {}, codeLengths = {}, avgGaps = {}, avgCnts = {}, keyTouchCnt = 0, totalCodeLenWithoutSpace = 0 },
@@ -250,7 +225,8 @@ local function get_career_level(total_exp)
 		if total_exp >= career_levels[i].exp then
 			local lv        = career_levels[i].lv
 			local exp_start = career_levels[i].exp
-			local exp_end   = (i < n) and career_levels[i + 1].exp or (career_levels[n].exp + 500000)
+			if i == n then return career_levels[i].title, lv, 0, 0 end
+			local exp_end = career_levels[i + 1].exp
 			local exp_cur   = total_exp - exp_start
 			local exp_max   = exp_end - exp_start
 			return career_levels[i].title, lv, exp_cur, exp_max
@@ -274,23 +250,23 @@ local function get_career_rank(career_total)
 end
 
 -- ♡ 今日状态（综合多维数据动态生成）
--- 参数: avgSpd, errKeyRatio, ratioTable(词长), fastest.spd
-local function get_input_state(avgSpd, errKeyRatio, ratioTable, fastestSpd)
+-- 参数: avgSpd, backspaceRatio, ratioTable(词长), fastest.spd
+local function get_input_state(avgSpd, backspaceRatio, ratioTable, fastestSpd)
 	ratioTable  = ratioTable  or {}
 	fastestSpd  = fastestSpd  or 0
 	local longWordRatio = ratioTable[3] or 0  -- >2字词占比
 
 	-- 优先级从高到低，返回第一个命中的评语
 	-- 综合神级
-	if avgSpd >= 80 and errKeyRatio <= 5 then
+	if avgSpd >= 80 and backspaceRatio <= 5 then
 		return '👑 封神了，请收下我的膝盖'
 	end
 	-- 极速冲刺
 	if fastestSpd >= 100 then
 		return '🚀 速度突破天际'
 	end
-	-- 高速低误触
-	if avgSpd >= 60 and errKeyRatio <= 5 then
+	-- 高速低退格率
+	if avgSpd >= 60 and backspaceRatio <= 5 then
 		return '✨ 键气逼人'
 	end
 	-- 高速
@@ -301,20 +277,20 @@ local function get_input_state(avgSpd, errKeyRatio, ratioTable, fastestSpd)
 	if longWordRatio >= 40 and avgSpd >= 35 then
 		return '📚 打词达人'
 	end
-	-- 低误触稳健
-	if errKeyRatio <= 3 and avgSpd >= 25 then
+	-- 低退格率稳健
+	if backspaceRatio <= 3 and avgSpd >= 25 then
 		return '🎯 稳如老码农'
 	end
 	-- 中速稳定
-	if avgSpd >= 40 and errKeyRatio <= 10 then
+	if avgSpd >= 40 and backspaceRatio <= 10 then
 		return '🌸 状态不错哦'
 	end
 	-- 手滑严重
-	if errKeyRatio >= 20 then
+	if backspaceRatio >= 20 then
 		return '🫠 手今天不太听话'
 	end
 	-- 手滑
-	if errKeyRatio >= 12 then
+	if backspaceRatio >= 12 then
 		return '🌀 手有点滑捏'
 	end
 	-- 中速
@@ -340,14 +316,14 @@ local function get_attr_speed(avgSpd)
 	return 'C'
 end
 
--- ♡ 精准属性（基于误触率）
-local function get_attr_accuracy(errKeyRatio)
-	if errKeyRatio <= 1  then return 'S+' end
-	if errKeyRatio <= 3  then return 'S'  end
-	if errKeyRatio <= 6  then return 'A+' end
-	if errKeyRatio <= 10 then return 'A'  end
-	if errKeyRatio <= 15 then return 'B+' end
-	if errKeyRatio <= 22 then return 'B'  end
+-- ♡ 精准属性（基于退格率）
+local function get_attr_accuracy(backspaceRatio)
+	if backspaceRatio <= 1  then return 'S+' end
+	if backspaceRatio <= 3  then return 'S'  end
+	if backspaceRatio <= 6  then return 'A+' end
+	if backspaceRatio <= 10 then return 'A'  end
+	if backspaceRatio <= 15 then return 'B+' end
+	if backspaceRatio <= 22 then return 'B'  end
 	return 'C'
 end
 
@@ -369,6 +345,11 @@ local function exp_bar(exp_cur, exp_max, fill_char, empty_char)
 	local filled = math.floor(exp_cur / math.max(1, exp_max) * 10 + 0.5)
 	filled = math.max(0, math.min(10, filled))
 	return string.rep(fill_char, filled) .. string.rep(empty_char, 10 - filled)
+end
+
+local function level_progress(current, required)
+	if required == 0 then return "已满级" end
+	return exp_bar(current, required) .. "\n" .. string.format("%d / %d EXP", current, required)
 end
 
 -- ♡ 彩色进度条（词长/码长专用，带标签）
@@ -591,30 +572,6 @@ local function files_to_lines(...)
 	return tab
 end
 
--- 定义一个求和函数，用于求取一个table内的数字的和
-local function tableSum(tb)
-	local sum = 0
-	for i = 1, #tb do
-		sum = sum + tb[i]
-	end
-	return sum
-end
-
--- 定义一个求和函数，用于求取一个table内尾部指定数量项的和
-local function tableTailSum(tb, n)
-	if type(tb) ~= "table" then return 0 end
-	local len = #tb
-	local n = tonumber(n) or 0 -- 非数字转 0
-	if n < 1 or len < 1 then return 0 end
-
-	local sum = 0
-	local takeCount = math.min(n, len)
-	for i = 1, takeCount do
-		sum = sum + (tb[len - takeCount + i] or 0)
-	end
-	return sum
-end
-
 -- 根据传入的百分比和皮肤字符，生成一个进度条（统一实现）
 local function makeProgressBar(p, filled, empty)
 	local n = 0
@@ -675,27 +632,55 @@ local function trim_tail(t, keep)
 	return out
 end
 
--- 追加一个速度样本：
---   总和单独累加（平均速度按整个周期算，截尾不影响读数）；
---   数组只留最近 AVG_TAIL_KEEP 个（10s 极速窗口够用），避免存档无限膨胀。
-local function append_avg(p, gap, cnt, code)
-	p.avgGapSum = (p.avgGapSum or 0) + gap
-	p.avgCntSum = (p.avgCntSum or 0) + cnt
-	p.avgCodeSum = (p.avgCodeSum or 0) + code
-	p.avgGaps[#p.avgGaps + 1] = gap
-	p.avgCnts[#p.avgCnts + 1] = cnt
-	p.avgCodeLen[#p.avgCodeLen + 1] = code
-	if #p.avgGaps > AVG_TAIL_KEEP + 30 then
-		p.avgGaps = trim_tail(p.avgGaps, AVG_TAIL_KEEP)
-		p.avgCnts = trim_tail(p.avgCnts, AVG_TAIL_KEEP)
-		p.avgCodeLen = trim_tail(p.avgCodeLen, AVG_TAIL_KEEP)
+-- 每次汉字提交后，按实际按键顺序回放本轮事件。只保留当前会话最近
+-- 10 秒的事件，磁盘只存各周期累计值，旧版估算数据不混入新测速。
+local function measure(r, period, events)
+	local t = period.timing
+	if not t then
+		t = {ms=0, chars=0, keys=0, backs=0, peak={spd=0, keyTouchSpd=0, avgCodeLen=0}}
+		period.timing = t
 	end
+	local w = r.windows[period]
+	for _, e in ipairs(events) do
+		local gap = w and e.at - w.last
+		if not gap or gap < 0 or gap > IDLE_MS then
+			w = {start=e.at, first=1, last=e.at, chars=0, codes=0, queue={}}
+			r.windows[period] = w
+		else
+			t.ms = t.ms + gap
+		end
+		w.last = e.at
+		t.keys = t.keys + 1
+		t.backs = t.backs + e.back
+		t.chars = t.chars + e.chars
+		local q = w.queue
+		q[#q+1] = e
+		w.chars = w.chars + e.chars
+		w.codes = w.codes + e.code
+		-- 窗口左开右闭，恰好 10 秒前的按键不能重复计入。
+		while q[w.first].at <= e.at - WINDOW_MS do
+			local old = q[w.first]
+			w.chars = w.chars - old.chars
+			w.codes = w.codes - old.code
+			w.first = w.first + 1
+		end
+		local speed = w.chars * 60000 / WINDOW_MS
+		if e.at - w.start >= WINDOW_MS and speed > t.peak.spd then
+			t.peak.spd = speed
+			t.peak.keyTouchSpd = (#q - w.first + 1) * 1000 / WINDOW_MS
+			t.peak.avgCodeLen = w.codes / w.chars
+		end
+		if w.first > 128 then
+			local tail = {}
+			for j = w.first, #q do tail[#tail+1] = q[j] end
+			w.queue, w.first = tail, 1
+		end
+	end
+	period.keyTouchCnt = period.keyTouchCnt + #events
 end
 
--- 更新统计数据
-local function update_stats(input_length, codeLen, codeLenWithoutSpace, avgAvailable)
+local function update_stats(r, input_length, codeLen)
 	local now = os.date("*t")
-	local now_ts = os.time(now)
 
 	local day_ts = start_of_day(now)
 	local week_ts = start_of_week(now)
@@ -719,111 +704,22 @@ local function update_stats(input_length, codeLen, codeLenWithoutSpace, avgAvail
 		year_ts, lengths = {}, codeLengths = {}, avgGaps = {}, avgCnts = {}, avgCodeLen = {}, keyTouchCnt = 0, totalCodeLenWithoutSpace = 0 }
 	end
 
-	-- 更新平均分速统计数据
-	if 1 == avgAvailable then
-		-- 时间统一用毫秒算，落盘时换成秒（带小数），旧存档里的整数秒可以直接混用
-		local delt = (avgSpdInfo.commitTime - avgSpdInfo.startTime) / 1000
-		local cnt  = avgSpdInfo.count
-		local code = avgSpdInfo.codeLen
-
-		-- 只收「像打字」的样本：时间太短（一两键）、太长（挂着候选窗发呆）或非人类速度
-		-- 都丢掉。旧版本把几小时的空闲算进本轮，平均分速会掉到 1 字/分。
-		if delt >= MIN_SAMPLE_S and valid_sample(delt, cnt) then
-			append_avg(input_stats.daily, delt, cnt, code)
-			append_avg(input_stats.weekly, delt, cnt, code)
-			append_avg(input_stats.monthly, delt, cnt, code)
-			append_avg(input_stats.yearly, delt, cnt, code)
-
-			-- 用最近这些样本凑够 10s，计算瞬时速度，作为最大分速的参考
-			local latestGapsSum, latestCntsSum, latestCodeLenSum = 0, 0, 0
-			local latestSpd, latestKeyTouchSpd, latestAvgCodeLen = 0, 0, 0
-			local gaps, cnts, lens = input_stats.yearly.avgGaps, input_stats.yearly.avgCnts,
-				input_stats.yearly.avgCodeLen
-			for i = #gaps, 1, -1 do
-				latestGapsSum = latestGapsSum + (gaps[i] or 0)
-				latestCntsSum = latestCntsSum + (cnts[i] or 0)
-				latestCodeLenSum = latestCodeLenSum + (lens[i] or 0)
-				if latestGapsSum >= 10 then -- 最后10s的平均速度做为瞬时速度
-					break
-				end
-			end
-			if latestGapsSum >= 10 then -- 如果数据的时长小于10s，则不计算最大速度，避免瞬时偏差过大
-				latestSpd = latestCntsSum / latestGapsSum * 60
-				latestKeyTouchSpd = latestCodeLenSum / latestGapsSum
-				if latestCntsSum > 0 then
-					latestAvgCodeLen = latestCodeLenSum / latestCntsSum
-				end
-				if latestSpd > 400 then latestSpd = 0 end -- 非人类速度，丢弃
-
-				-- 更新最大分速值
-				if latestSpd > input_stats.daily.fastest.spd then
-					input_stats.daily.fastest.spd = latestSpd
-					input_stats.daily.fastest.keyTouchSpd = latestKeyTouchSpd
-					input_stats.daily.fastest.avgCodeLen = latestAvgCodeLen
-				end
-				if latestSpd > input_stats.weekly.fastest.spd then
-					input_stats.weekly.fastest.spd = latestSpd
-					input_stats.weekly.fastest.keyTouchSpd = latestKeyTouchSpd
-					input_stats.weekly.fastest.avgCodeLen = latestAvgCodeLen
-				end
-				if latestSpd > input_stats.monthly.fastest.spd then
-					input_stats.monthly.fastest.spd = latestSpd
-					input_stats.monthly.fastest.keyTouchSpd = latestKeyTouchSpd
-					input_stats.monthly.fastest.avgCodeLen = latestAvgCodeLen
-				end
-				if latestSpd > input_stats.yearly.fastest.spd then
-					input_stats.yearly.fastest.spd = latestSpd
-					input_stats.yearly.fastest.keyTouchSpd = latestKeyTouchSpd
-					input_stats.yearly.fastest.avgCodeLen = latestAvgCodeLen
-				end
-			end
+	if r.generation ~= reset_generation then
+		r.windows = setmetatable({}, {__mode="k"})
+		r.generation = reset_generation
+	end
+	for _, period in ipairs({input_stats.daily, input_stats.weekly, input_stats.monthly, input_stats.yearly}) do
+		measure(r, period, r.events)
+		if input_length > 0 then
+			period.totalCodeLenWithoutSpace = period.totalCodeLenWithoutSpace + codeLen
+			period.count = period.count + 1
+			period.length = period.length + input_length
+			period.lengths[input_length] = (period.lengths[input_length] or 0) + 1
+			period.codeLengths[codeLen] = (period.codeLengths[codeLen] or 0) + 1
 		end
-
-		avgSpdInfo.count = 0
-		avgSpdInfo.codeLen = 0
 	end
-
-	-- 如果输入字/词长度小于1（即为空），则不做后续的处理
-	if input_length < 1 then return end
-
-	-- 更新总按键数
-	input_stats.daily.keyTouchCnt = input_stats.daily.keyTouchCnt + keyTouchCnt
-	input_stats.weekly.keyTouchCnt = input_stats.weekly.keyTouchCnt + keyTouchCnt
-	input_stats.monthly.keyTouchCnt = input_stats.monthly.keyTouchCnt + keyTouchCnt
-	input_stats.yearly.keyTouchCnt = input_stats.yearly.keyTouchCnt + keyTouchCnt
-	keyTouchCnt = 0
-
-	-- 更新不含空格的编码数量
-	input_stats.daily.totalCodeLenWithoutSpace = input_stats.daily.totalCodeLenWithoutSpace + codeLenWithoutSpace
-	input_stats.weekly.totalCodeLenWithoutSpace = input_stats.weekly.totalCodeLenWithoutSpace + codeLenWithoutSpace
-	input_stats.monthly.totalCodeLenWithoutSpace = input_stats.monthly.totalCodeLenWithoutSpace + codeLenWithoutSpace
-	input_stats.yearly.totalCodeLenWithoutSpace = input_stats.yearly.totalCodeLenWithoutSpace + codeLenWithoutSpace
-
-	-- 更新记录
-	local update = function(stat)
-		stat.count = stat.count + 1
-		stat.length = stat.length + input_length
-	end
-	update(input_stats.daily)
-	update(input_stats.weekly)
-	update(input_stats.monthly)
-	update(input_stats.yearly)
-
-	if input_length > input_stats.daily_max then
-		input_stats.daily_max = input_length
-	end
-
-	-- 更新输入字/词组数据
-	input_stats.daily.lengths[input_length] = (input_stats.daily.lengths[input_length] or 0) + 1
-	input_stats.weekly.lengths[input_length] = (input_stats.weekly.lengths[input_length] or 0) + 1
-	input_stats.monthly.lengths[input_length] = (input_stats.monthly.lengths[input_length] or 0) + 1
-	input_stats.yearly.lengths[input_length] = (input_stats.yearly.lengths[input_length] or 0) + 1
-
-	-- 更新输入码长数据
-	input_stats.daily.codeLengths[codeLen] = (input_stats.daily.codeLengths[codeLen] or 0) + 1
-	input_stats.weekly.codeLengths[codeLen] = (input_stats.weekly.codeLengths[codeLen] or 0) + 1
-	input_stats.monthly.codeLengths[codeLen] = (input_stats.monthly.codeLengths[codeLen] or 0) + 1
-	input_stats.yearly.codeLengths[codeLen] = (input_stats.yearly.codeLengths[codeLen] or 0) + 1
+	if input_length == 0 then return end
+	input_stats.daily_max = math.max(input_stats.daily_max, input_length)
 
 	-- 更新生涯累计字数（EXP）
 	if not input_stats.career then input_stats.career = { total = 0 } end
@@ -930,7 +826,8 @@ end
 -- 根据给定的样本，计算并返回统计指标
 local function statisticsCal(s)
 	-- 记录最大值
-	local fastest = { spd = s.fastest.spd, keyTouchSpd = s.fastest.keyTouchSpd, avgCodeLen = s.fastest.avgCodeLen }
+	local t = s.timing
+	local fastest = t and t.peak or {spd=0, keyTouchSpd=0, avgCodeLen=0}
 
 	-- 统计各类输入组合的占比
 	local val1 = s.lengths[1] or 0 -- 防止索引不存在时报错，默认0
@@ -940,8 +837,8 @@ local function statisticsCal(s)
 	for key, value in pairs(s.lengths) do
 		total = total + key * value -- 累加所有值
 	end
-	if total == 0 then total = 1 end -- 防止除以0报错
 	val3 = total - val1 - val2
+	if total == 0 then total = 1 end -- 防止除以0报错
 	local ratio1 = (val1 / total) * 100
 	local ratio2 = (val2 / total) * 100
 	local ratio3 = (val3 / total) * 100
@@ -963,11 +860,12 @@ local function statisticsCal(s)
 
 	-- 统计码长占比
 	table.sort(codeTable_sorted, function(a, b)
+		if a.count == b.count then return a.clen < b.clen end
 		return a.count > b.count
 	end)
-	if totalCodeCnt == 0 then totalCodeCnt = 1 end -- 防止除以0报错
+
 	local codeTableFirstN = {}                  -- 输入码长最多的前N码（4码）码长占比数据
-	local ratioSumOfFirstN = 0
+	local countFirstN = 0
 	for i = 1, 3 do
 		if i <= codeTypeCnt then
 			codeTableFirstN[i] = { codeLen = codeTable_sorted[i].clen, ratio = codeTable_sorted[i].count / totalCodeCnt *
@@ -975,25 +873,18 @@ local function statisticsCal(s)
 		else
 			codeTableFirstN[i] = { codeLen = 0, ratio = 0 }
 		end
-		ratioSumOfFirstN = ratioSumOfFirstN + codeTableFirstN[i].ratio
+		if codeTable_sorted[i] then countFirstN = countFirstN + codeTable_sorted[i].count end
 	end
-	codeTableFirstN[4] = { codeLen = 0, ratio = 100 - ratioSumOfFirstN }
+	codeTableFirstN[4] = { codeLen = 0, ratio = (totalCodeCnt - countFirstN) * 100 / math.max(1, totalCodeCnt) }
 
-	-- 计算平均分速
-	-- 优先用累计和（v0.3.28 起每次追加样本都累加），旧存档没有这两个字段时退回数组求和
-	local avgDelt = s.avgGapSum or tableSum(s.avgGaps)
-	local avgCnt  = s.avgCntSum or tableSum(s.avgCnts)
-	local avgSpd = 0
-	if avgDelt > 0.1 then
-		avgSpd = avgCnt / avgDelt * 60
-		if avgSpd > fastest.spd and avgSpd <= 400 then
-			fastest.spd = avgSpd
-			fastest.keyTouchSpd = avgSpd * avgCodeLen / 60
-			fastest.avgCodeLen = avgCodeLen
-		end
+	local avgSpd, avgKeys = 0, 0
+	if t and t.ms > 0 then
+		avgSpd = t.chars * 60000 / t.ms
+		avgKeys = t.keys * 1000 / t.ms
 	end
-
-	return fastest, avgSpd, avgCodeLen, ratioTable, codeTableFirstN
+	local backs = t and t.backs or 0
+	local ratio = t and t.keys > 0 and 100 * backs / t.keys or 0
+	return fastest, avgSpd, avgCodeLen, ratioTable, codeTableFirstN, avgKeys, backs, ratio
 end
 
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1039,14 +930,11 @@ local function wrapByWidth(str, maxCols)
 end
 
 local function format_short(s, label, empty_msg)
-	if s.count == 0 then return empty_msg end
+	if s.count == 0 and not (s.timing and s.timing.keys > 0) then return empty_msg end
 
-	local fastest, avgSpd, avgCodeLen, ratioTable, codeTableFirstN = statisticsCal(s)
+	local fastest, avgSpd, avgCodeLen, ratioTable, codeTableFirstN, avgKeys, backspaces, backspaceRatio = statisticsCal(s)
 
-	local errKeyCnt   = math.max(0, s.keyTouchCnt - s.totalCodeLenWithoutSpace)
-	local errKeyRatio = s.keyTouchCnt > 0 and (100 * errKeyCnt / s.keyTouchCnt) or 0
-
-	local state = get_input_state(avgSpd, errKeyRatio, ratioTable, fastest.spd)
+	local state = get_input_state(avgSpd, backspaceRatio, ratioTable, fastest.spd)
 
 	local career_total = (input_stats.career and input_stats.career.total) or 0
 	local rank_title, lv = get_career_level(career_total)
@@ -1058,8 +946,8 @@ local function format_short(s, label, empty_msg)
 		title_line,
 		string.format('📝 %d次·⌨️%d字', s.count, s.length),
 		string.format('⚡ %.1f  击键%.1f  码长%.1f', fastest.spd, fastest.keyTouchSpd, fastest.avgCodeLen),
-		string.format('💫 %.1f  击键%.1f  码长%.1f', avgSpd, avgSpd * avgCodeLen / 60, avgCodeLen),
-		string.format('🌀 误触%d次（%.0f%%）', errKeyCnt, errKeyRatio),
+		string.format('💫 %.1f  击键%.1f  码长%.1f', avgSpd, avgKeys, avgCodeLen),
+		string.format('🌀 退格%d次（退格率%.1f%%）', backspaces, backspaceRatio),
 	}
 
 	-- 词长分布（彩色进度条）
@@ -1102,21 +990,18 @@ end
 -- 长版：完整专业复盘
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 local function format_long(s, label, empty_msg)
-	if s.count == 0 then return empty_msg end
+	if s.count == 0 and not (s.timing and s.timing.keys > 0) then return empty_msg end
 
-	local fastest, avgSpd, avgCodeLen, ratioTable, codeTableFirstN = statisticsCal(s)
+	local fastest, avgSpd, avgCodeLen, ratioTable, codeTableFirstN, avgKeys, backspaces, backspaceRatio = statisticsCal(s)
 
-	local errKeyCnt   = math.max(0, s.keyTouchCnt - s.totalCodeLenWithoutSpace)
-	local errKeyRatio = s.keyTouchCnt > 0 and (100 * errKeyCnt / s.keyTouchCnt) or 0
-
-	local state = get_input_state(avgSpd, errKeyRatio, ratioTable, fastest.spd)
+	local state = get_input_state(avgSpd, backspaceRatio, ratioTable, fastest.spd)
 	local career_total = (input_stats.career and input_stats.career.total) or 0
 	local rank_title, lv, exp_cur, exp_max = get_career_level(career_total)
 	local realm = get_realm(career_total)
 
 	-- 三属性
 	local attr_spd = get_attr_speed(avgSpd)
-	local attr_acc = get_attr_accuracy(errKeyRatio)
+	local attr_acc = get_attr_accuracy(backspaceRatio)
 	local word_count = 0
 	if input_stats.newWords and input_stats.newWords.words then
 		for _ in pairs(input_stats.newWords.words) do word_count = word_count + 1 end
@@ -1126,6 +1011,7 @@ local function format_long(s, label, empty_msg)
 	local sep  = '━━━━━━━━━━━━'
 	local label_map = { ["日统计"] = "今日打字报告", ["周统计"] = "本周打字报告", ["月统计"] = "本月打字报告", ["年统计"] = "年度打字报告" }
 	local report_title = label_map[label] or label
+	local title_period = report_title:gsub("打字报告$", "")
 
 	local lines = {}
 	table.insert(lines, string.format('🌸 %s 🌸', report_title))
@@ -1135,8 +1021,8 @@ local function format_long(s, label, empty_msg)
 
 	-- 速度
 	table.insert(lines, string.format('⚡ %.1f  击键%.1f  码长%.1f', fastest.spd, fastest.keyTouchSpd, fastest.avgCodeLen))
-	table.insert(lines, string.format('💫 %.1f  击键%.1f  码长%.1f', avgSpd, avgSpd * avgCodeLen / 60, avgCodeLen))
-	table.insert(lines, string.format('🌀 误触%d次（%.0f%%）', errKeyCnt, errKeyRatio))
+	table.insert(lines, string.format('💫 %.1f  击键%.1f  码长%.1f', avgSpd, avgKeys, avgCodeLen))
+	table.insert(lines, string.format('🌀 退格%d次（退格率%.1f%%）', backspaces, backspaceRatio))
 	table.insert(lines, sep)
 
 	-- 词长分布
@@ -1164,8 +1050,7 @@ local function format_long(s, label, empty_msg)
 	table.insert(lines, '🎮 码道修行')
 	table.insert(lines, string.format('境界：%s', realm))
 	table.insert(lines, string.format('%s  Lv.%d', rank_title, lv))
-	table.insert(lines, exp_bar(exp_cur, exp_max, '█', '░'))
-	table.insert(lines, string.format('%d / %d EXP', exp_cur, exp_max))
+	table.insert(lines, level_progress(exp_cur, exp_max))
 	table.insert(lines, sep)
 
 	-- 三属性
@@ -1174,12 +1059,12 @@ local function format_long(s, label, empty_msg)
 	table.insert(lines, sep)
 
 	-- 今日状态
-	table.insert(lines, '💬 今日状态  ' .. state)
+	table.insert(lines, '💬 ' .. title_period .. '状态  ' .. state)
 	table.insert(lines, sep)
 
 	-- 生涯累计
 	table.insert(lines, string.format('📖 累计输入  %d 字', career_total))
-	table.insert(lines, string.format('🌱 已掌握生词  %d 个', word_count))
+	table.insert(lines, string.format('🌱 生词本现有  %d 个', word_count))
 	table.insert(lines, sep)
 
 	table.insert(lines, string.format('%s %s%s × %s', getDeviceType(), softwareDisplayName(), softwareDisplayVersion(), schema_name))
@@ -1201,7 +1086,9 @@ end
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 -- 通用入口：根据 reportStyle 分派
 -- ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-local function format_period_summary(s, label, empty_msg)
+local function format_period_summary(s, label, empty_msg, period_start)
+	-- 跨周期后尚未输入时，只显示空面板，保留旧档直到下一次上屏。
+	if s.ts and s.ts > 0 and s.ts ~= period_start(os.date("*t")) then return empty_msg end
 	if reportStyle == 1 then
 		return format_long(s, label, empty_msg)
 	else
@@ -1209,22 +1096,22 @@ local function format_period_summary(s, label, empty_msg)
 	end
 end
 local function format_daily_summary()
-	return format_period_summary(input_stats.daily, "日统计", "🌱 今天还没开始打字哦，加油！")
+	return format_period_summary(input_stats.daily, "日统计", "🌱 今天还没开始打字哦，加油！", start_of_day)
 end
 
 -- 显示函数（周统计）
 local function format_weekly_summary()
-	return format_period_summary(input_stats.weekly, "周统计", "🌸 本周还没有记录，快来打字吧～")
+	return format_period_summary(input_stats.weekly, "周统计", "🌸 本周还没有记录，快来打字吧～", start_of_week)
 end
 
 -- 显示函数（月统计）
 local function format_monthly_summary()
-	return format_period_summary(input_stats.monthly, "月统计", "🌷 这个月还没有记录哦～")
+	return format_period_summary(input_stats.monthly, "月统计", "🌷 这个月还没有记录哦～", start_of_month)
 end
 
 -- 显示函数（年统计）
 local function format_yearly_summary()
-	return format_period_summary(input_stats.yearly, "年统计", "✨ 今年还没有记录，元气满满出发！")
+	return format_period_summary(input_stats.yearly, "年统计", "✨ 今年还没有记录，元气满满出发！", start_of_year)
 end
 
 -- 显示记录的生字/词
@@ -1358,7 +1245,7 @@ local function load_stats_from_lua_file(schema_id)
 	end
 
 	-- v0.3.28：生词判定里的毫秒/秒混用已修复。旧存档中的「生字词」是每次上屏都记的
-	-- 脏数据（「的」「我们」这类常用词也在里面），清空一次，避免面板显示「已掌握生词 2400 个」。
+	-- 脏数据（「的」「我们」这类常用词也在里面），清空一次，避免面板显示「生词本现有 2400 个」。
 	if (input_stats.wordsFix or 0) < 1 then
 		changed = true
 		input_stats.newWords = { startTime = 0, words = {} }
@@ -1390,39 +1277,9 @@ end
 
 -- 翻译器：处理统计命令
 local function translator(input, seg, env)
-	-- 计时统一用毫秒；旧代码这里用 os.time()，与 commit_unit 的毫秒时间戳混用，
-	-- 导致生词判定的间隔永远是天文数字（每个词都被当成生词）。
-	local timeNow = now_ms()
-	if timeNow - avgSpdInfo.clickTime > avgSpdInfo.gapThd * 1000 then
-		-- 如果距离上次按键超时了，即输入已经中断，这是重新开始的输入行为
-		-- （上一轮的统计已由 commit_unit 结算，这里只重置计时锚点）
-		avgSpdInfo.startTime = timeNow
-		avgSpdInfo.commitTime = timeNow
-	end
-	avgSpdInfo.clickTime = timeNow
-
-	lastCode = input
-
-	if input:sub(1, 1) ~= "/" then
-		lastCode = input
-		return
-	else
-		-- 如果输入是以/引导的，则不检测是否回改
-		lastCode = ''
-	end
-
+	if input:sub(1, 1) ~= "/" then return end
 	local summary = ""
-	local avgAvailable = 0
-	if avgSpdInfo.commitTime - avgSpdInfo.startTime >= 1000 and avgSpdInfo.count > 0 then avgAvailable = 1 end
-
 	if reportCommands[input] then
-		if avgAvailable == 1 then -- 如果此时已经有统计数据，则记录该统计数据
-			-- 上屏单元已由 capture_history 结算
-			-- 清除计时
-			avgSpdInfo.startTime = timeNow
-			avgSpdInfo.commitTime = timeNow
-		end
-
 		if #input > 1 then
 			if input:sub(-2,-2) == input:sub(-1,-1) then
 				reportStyle = 1  -- 长版
@@ -1447,24 +1304,18 @@ local function translator(input, seg, env)
 			summary = '🌷 设备类型识别失败，请手动设置 deviceType 后重新部署哦～'
 		end
 	elseif input == "//5" or input == "/sztj" then
-		if avgAvailable == 1 then -- 如果此时已经有统计数据，则记录该统计数据
-			-- 上屏单元已由 capture_history 结算
-
-			-- 清除计时
-			avgSpdInfo.startTime = timeNow
-			avgSpdInfo.commitTime = timeNow
-		end
 		summary = format_shengzi()
 	elseif input == "//07" or input == "/qcjs" then
-		input_stats.daily.fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }
-		input_stats.weekly.fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }
-		input_stats.monthly.fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }
-		input_stats.yearly.fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }
-		save_stats(env.engine.schema.schema_id)
+		reset_generation = reset_generation + 1
+		for _, p in ipairs({input_stats.daily, input_stats.weekly, input_stats.monthly, input_stats.yearly}) do
+			p.fastest = {spd=0, keyTouchSpd=0, avgCodeLen=0}
+			if p.timing then p.timing.peak = {spd=0, keyTouchSpd=0, avgCodeLen=0} end
+		end
+		save_stats(schema_id)
 		summary = '⚡ 极速记录已清空，重新冲鸭！🌸'
 	elseif input == "//08" or input == "/qcsz" then
 		input_stats.newWords = { startTime = 0, words = {} }
-		save_stats(env.engine.schema.schema_id)
+		save_stats(schema_id)
 		summary = "🌱 生字词本已清空，重新记录吧～"
 	elseif input == "//09" or input == "/qctj" then
 		local int1 = input_stats.progressBarSkinIdx_code
@@ -1473,8 +1324,7 @@ local function translator(input, seg, env)
 		local logV = input_stats.logVer
 		-- ♡ 保留生涯数据不重置
 		local savedCareer = input_stats.career or { total = 0 }
-		keyTouchCnt = 0
-		lastCode = 0
+		reset_generation = reset_generation + 1
 		input_stats = {
 			daily = { count = 0, length = 0, fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }, ts = 0, lengths = {}, codeLengths = {}, avgGaps = {}, avgCnts = {}, avgCodeLen = {}, keyTouchCnt = 0, totalCodeLenWithoutSpace = 0 },
 			weekly = { count = 0, length = 0, fastest = { spd = 0, keyTouchSpd = 0, avgCodeLen = 0 }, ts = 0, lengths = {}, codeLengths = {}, avgGaps = {}, avgCnts = {}, avgCodeLen = {}, keyTouchCnt = 0, totalCodeLenWithoutSpace = 0 },
@@ -1493,10 +1343,8 @@ local function translator(input, seg, env)
 		}
 		input_stats.progressBarSkinIdx_code = int1
 		input_stats.progressBarSkinIdx_word = int2
-		save_stats(env.engine.schema.schema_id)
+		save_stats(schema_id)
 
-		avgSpdInfo.count = 0
-		avgSpdInfo.codeLen = 0
 
 		summary = "🌸 统计数据已清空啦～ 生涯段位保留哦 💗"
 	elseif input == "//6" or input == "/scj" then -- ♡ 查看生涯段位
@@ -1508,10 +1356,9 @@ local function translator(input, seg, env)
 			for _ in pairs(input_stats.newWords.words) do word_count = word_count + 1 end
 		end
 		summary = string.format(
-			"🎮 码道修行\n境界：%s\n%s  Lv.%d\n%s\n%d / %d EXP\n📚博学：%s  累计生词 %d 个\n✨ 累计输入：%d 字",
+			"🎮 码道修行\n境界：%s\n%s  Lv.%d\n%s\n📚博学：%s  生词本现有 %d 个\n✨ 累计输入：%d 字",
 			realm, rank_title, lv,
-			exp_bar(exp_cur, exp_max, '█', '░'),
-			exp_cur, exp_max,
+			level_progress(exp_cur, exp_max),
 			get_attr_learning(word_count), word_count,
 			career_total
 		)
@@ -1527,7 +1374,7 @@ local function translator(input, seg, env)
 				summary = string.format("🎀 字词皮肤已换成 //6%02d1 → %s%s  可爱吧～",
 					skinIndex, progressBarField_word, progressBarEmpty_word)
 
-				save_stats(env.engine.schema.schema_id)
+				save_stats(schema_id)
 			else
 				summary = "🌸 没有这个皮肤编号哦：〔" .. input:sub(4, 5) .. '〕'
 			end
@@ -1540,7 +1387,7 @@ local function translator(input, seg, env)
 				summary = string.format("🎀 码长皮肤已换成 //6%02d2 → %s%s  喜欢吗～",
 					skinIndex, progressBarField_code, progressBarEmpty_code)
 
-				save_stats(env.engine.schema.schema_id)
+				save_stats(schema_id)
 			else
 				summary = "🌸 没有这个皮肤编号哦：〔" .. input:sub(4, 5) .. '〕'
 			end
@@ -1553,7 +1400,7 @@ local function translator(input, seg, env)
 				summary = string.format("🎀 字词皮肤已换成 /[ph]fw%s → %s%s  可爱吧～",
 					input:sub(5, 6), progressBarField_word, progressBarEmpty_word)
 
-				save_stats(env.engine.schema.schema_id)
+				save_stats(schema_id)
 			else
 				summary = "🌸 没有这个皮肤编号哦：〔" .. input:sub(5, 6) .. '〕'
 			end
@@ -1566,7 +1413,7 @@ local function translator(input, seg, env)
 				summary = string.format("🎀 码长皮肤已换成 /[ph]fc%s → %s%s  喜欢吗～",
 					input:sub(5, 6), progressBarField_code, progressBarEmpty_code)
 
-				save_stats(env.engine.schema.schema_id)
+				save_stats(schema_id)
 			else
 				summary = "🌸 没有这个皮肤编号哦：〔" .. input:sub(5, 6) .. '〕'
 			end
@@ -1592,8 +1439,9 @@ local function quoteLoad()
 	end
 end
 
-local function commit_unit(env, chars, text)
-	if chars <= 0 then return end
+local function commit_unit(r, text)
+	local chars = utf8.len(text)
+	if not chars or chars == 0 then return end
 	if type(input_stats.newWords) ~= "table" then
 		input_stats.newWords = { startTime = 0, words = {} }
 	end
@@ -1601,13 +1449,8 @@ local function commit_unit(env, chars, text)
 		input_stats.newWords.words = {}
 	end
 	local now = now_ms()
-	local start = round_start_ts or now
-	local keys, code = proc_keys, proc_code
-	-- 生词判定：距上一次上屏的真实间隔（毫秒）。
-	-- 旧代码写成 now(ms) - avgSpdInfo.commitTime(s)，间隔恒为 1e12 级，
-	-- 于是每个上屏都被记成生词（用户的生词本一度涨到 2400 多个）。
-	local gap = last_commit_ms and (now - last_commit_ms) or 0
-	if last_commit_ms and gap >= BOGGLE_MS then
+	local gap = r.last_commit and (now - r.last_commit) or 0
+	if r.last_commit and gap >= BOGGLE_MS then
 		if not input_stats.newWords.startTime or input_stats.newWords.startTime < 1
 			or next(input_stats.newWords.words) == nil then
 			-- startTime 是给 os.date() 显示的，必须是秒
@@ -1617,19 +1460,21 @@ local function commit_unit(env, chars, text)
 	else
 		input_stats.newWords.words[text] = nil
 	end
-	last_commit_ms = now
-	-- avgSpdInfo 全程用毫秒（与 now_ms 一致），落盘时才换成秒
-	avgSpdInfo.startTime = start
-	avgSpdInfo.commitTime = now
-	avgSpdInfo.count = chars
-	avgSpdInfo.codeLen = code
-	keyTouchCnt = keys
-	update_stats(chars, code, code, 1)
-	request_save(env.engine.schema.schema_id, false)
-	reset_round()
+	r.last_commit = now
+	update_stats(r, chars, r.code)
+	request_save(schema_id, false)
 end
 
-local function capture_history(env)
+-- 正式提交由通知给出。历史队列是有界的，连续提交相同文本时快照可能完全不变。
+-- 仅用历史差量补齐 engine:commit_text 直接输出、没有提交通知的片段。
+local function record_text(r, text)
+	r.pending = r.pending .. text
+	local e = r.events[#r.events]
+	if e then e.chars = e.chars + utf8.len(text) end
+end
+
+local function capture_history(env, final)
+	local r = env._stats_round
 	local ok, tbl = pcall(function()
 		return env.engine.context.commit_history:to_table()
 	end)
@@ -1638,8 +1483,8 @@ local function capture_history(env)
 	for i = 1, #tbl do
 		sig[i] = tostring(tbl[i].type) .. "\0" .. tostring(tbl[i].text)
 	end
-	local prev = capture_snapshot
-	capture_snapshot = sig
+	local prev = r.snapshot
+	r.snapshot = sig
 	if not prev then return end
 	local n, m = #sig, #prev
 	local overlap = 0
@@ -1650,51 +1495,64 @@ local function capture_history(env)
 		end
 		if match then overlap = j break end
 	end
-	local added = n - overlap
-	if added <= 0 then return end
-	-- 历史被重置/异常批量插入：无法判断归属，清空本轮计键，绝不把旧键算到下一次上屏
-	if added > 8 then
-		reset_round()
-		return
+	-- 满队列连续顶出同一段时快照不变。分别核对虎整句缩短编码
+	-- 和虎单/虎词在第四字母同步清空编码的路径，排除退格与普通取消。
+	local ctx = env.engine.context
+	if not final and n > 0 and overlap == n and tbl[n].type == "raw" then
+		local early = r.before_append and ctx:is_composing()
+			and #(ctx.input or "") < r.before_append
+			and (ctx:get_property("tiger_sentence_buffered_text") or "") == ""
+		local four = r.trigger and #r.trigger.input == 3 and r.code == 4
+			and not ctx:is_composing() and ctx:get_option("four_code_commit")
+		if early or four then overlap = n - 1 end
 	end
-
-	local unit_chars, unit_text, saw_final = 0, nil, false
+	r.before_append = nil
+	-- 虎单/虎词的标点顶屏把汉字和标点合成一条通知。只剥离引擎
+	-- 已标为 punct 的尾段，避免把统计报告或英文混合串认作汉字。
+	local last = tbl[n]
+	if final and last and last.type == "punct" and last.text ~= ""
+		and #final > #last.text and final:sub(-#last.text) == last.text then
+		final = final:sub(1, #final - #last.text)
+	end
 	for i = overlap + 1, n do
-		local r = tbl[i]
-		local text = r.text or ""
-		if text ~= "" and text:sub(1, 1) ~= "/" and r.type ~= "stat" then
-			local count = utf8.len(text) or #text
-			if r.type == "raw" then
-				-- 提前上屏的片段：先攒着，并入其后的正式提交
-				if isAllChineseCharacter(text) then
-					pending_raw_chars = pending_raw_chars + count
-				end
-			elseif r.type ~= "punct" then
-				-- punct 是句中标点，不算上屏单元，也不打断本轮计键；
-				-- 其余（sentence/phrase/thru/…）都是一次正式提交。
-				saw_final = true
-				if isAllChineseCharacter(text) then
-					unit_chars = unit_chars + pending_raw_chars + count
-					pending_raw_chars = 0
-					unit_text = text
-				end
-			end
+		local item = tbl[i]
+		local text = item.text or ""
+		if item.type == "raw" and text ~= "" and isAllChineseCharacter(text)
+			and not (i == n and text == final) then
+			record_text(r, text)
 		end
 	end
+	return final
+end
 
-	if unit_chars > 0 then
-		commit_unit(env, unit_chars, unit_text)
-	elseif saw_final then
-		-- 非汉字上屏（英文/编码/数字）也算一次「上屏」，刷新卡壳基准，
-		-- 否则打完一段英文再打中文，会被误判成「想了很久的新词」。
-		last_commit_ms = now_ms()
+local function is_punctuation(text)
+	return text and utf8.len(text) == 1 and
+		(text:match("^%p$") or ("，。！？；：、（）【】《》“”‘’"):find(text, 1, true))
+end
+
+local function finish(r, text)
+	if text and text ~= "" and isAllChineseCharacter(text) then
+		record_text(r, text)
 	end
-	-- 这一批里出现了正式提交（不论是不是汉字）：本轮结束。
-	-- 旧代码只在汉字上屏时结算，英文/数字/编码上屏的按键会一直攒到下一次汉字上屏，
-	-- 既把码长算大，也把中间的发呆算进打字时间。
-	if saw_final and not env.engine.context:is_composing() then
-		reset_round()
+	if r.pending ~= "" then
+		commit_unit(r, r.pending)
+	elseif #r.events > 0 and ((r.edited and not text) or is_punctuation(text)) then
+		-- 标点和删空编码也有实际击键，不增加汉字数和码长。
+		update_stats(r, 0, 0)
+		request_save(schema_id, false)
+	elseif text and text ~= "" then
+		r.last_commit = now_ms()
+		r.generation = nil
 	end
+	reset_round(r)
+end
+
+-- key_binder 的 send 会从处理器链首再走一遍。同一物理按键只记一次。
+local redirects = {[0x2d]=0xff55, [0x3d]=0xff56}
+if schema_id == "tiger" or schema_id == "tigress" then
+	redirects[0x3b], redirects[0x27] = 0x32, 0x33
+	redirects[0xff09] = 0xff1b
+	redirects[0xff53], redirects[0xff51] = 0xff54, 0xff52
 end
 
 local function processor(key_event, env)
@@ -1709,86 +1567,108 @@ local function processor(key_event, env)
 	local kc = key_event.keycode
 	if kc == 0 then return 2 end
 
+	local r = env._stats_round
+	if not r then
+		r = sessions[ctx:get_property("_input_stats_session")]
+		if not r then return 2 end
+		env._stats_round = r
+	end
+	r.carry = nil
+	local redirect = r.redirect
+	r.redirect = nil
 	local now = now_ms()
-	-- 两次按键间隔超过 gapThd：视为新一轮开始，本轮计时从这一键算起。
-	-- 否则「打一半去接水再回来上屏」的十分钟会整段算进平均速度。
-	if not round_active or (last_key_ts and now - last_key_ts > avgSpdInfo.gapThd * 1000) then
-		round_start_ts = now
-		round_active = true
-		if not ctx:is_composing() then
-			proc_keys, proc_code = 0, 0
+	local prev = r.events[#r.events]
+	if redirect == kc and prev and now >= prev.at and now - prev.at <= 5 then
+		if kc == 0xff1b then r.edited = true end
+		return 2
+	end
+	if not ctx:is_composing() and #r.events > 0 then finish(r) end
+	if ctx:is_composing() then
+		r.redirect = redirects[kc]
+		if schema_id == "tiger_sentence" and kc == 0xff09 then
+			r.redirect = key_event.shift and key_event:shift() and 0xff52 or 0xff54
 		end
 	end
-	last_key_ts = now
-
-	-- 按键分类（旧代码把所有可打印键都当编码键）：
-	--   编码键 = 字母/符号（不含数字）→ 计击键 + 码长
-	--   退格/Esc/Delete            → 计击键，不计码长（这就是「误触」的来源）
-	--   空格/回车/Tab、数字选重     → 都不计（上屏键和选重键不是打字成本）
-	local is_commit_key = (kc == 0x20 or kc == 0x0d or kc == 0xff0d or kc == 0xff09)
-	local is_edit_key = (kc == 0xff08 or kc == 0x08 or kc == 0x7f or kc == 0xffff or kc == 0x1b)
-	local is_digit = (kc >= 0x30 and kc <= 0x39)
-	local is_code_key = (kc >= 0x21 and kc <= 0x7e) and not is_digit and not is_commit_key
-	if is_code_key then
-		proc_keys = proc_keys + 1
-		proc_code = proc_code + 1
-	elseif is_edit_key then
-		proc_keys = proc_keys + 1
+	local back = kc == 0xff08 or kc == 0x08
+	local letter = kc >= 0x61 and kc <= 0x7a
+	local printable = kc >= 0x20 and kc <= 0x7e
+	local control = back or kc == 0x7f or kc == 0xffff or kc == 0xff1b or kc == 0x1b
+		or kc == 0xff09 or kc == 0x09 or kc == 0xff0d or kc == 0x0d
+		or (kc >= 0xff50 and kc <= 0xff57)
+	if not printable and not control then return 2 end
+	if not ctx:is_composing() and control then return 2 end
+	if (schema_id == "tiger" or schema_id == "tigress") and letter and inp ~= "" then
+		r.trigger = {input=inp, key=string.char(kc), at=now}
+	else
+		r.trigger = nil
 	end
+	r.before_append = schema_id == "tiger_sentence" and letter and #inp or nil
+	r.edited = r.edited or back or kc == 0xffff or kc == 0xff1b
+	local code = letter and 1 or 0
+	r.code = r.code + code
+	r.events[#r.events+1] = {at=now, code=code, back=back and 1 or 0, chars=0}
 	return 2
 end
 
+local migrated = load_stats_from_lua_file(schema_id)
+if sanitize_stats() or migrated then
+	pcall(save_stats, schema_id)
+end
+last_save_time = os.time()
+local wskin = skinList[input_stats.progressBarSkinIdx_word] or skinList[1]
+local cskin = skinList[input_stats.progressBarSkinIdx_code] or skinList[1]
+progressBarField_word, progressBarEmpty_word = wskin.field, wskin.empty
+progressBarField_code, progressBarEmpty_code = cskin.field, cskin.empty
+quoteLoad()
+
 local function init(env)
-	local new_sid = env.engine.schema.schema_id
-	-- 切换方案或新会话覆盖前，先把旧方案尚未落盘的脏数据安全落盘，避免跨方案串档或丢数据
-	if active_schema_id and save_dirty then
-		flush_save(active_schema_id)
+	local r = {}
+	reset_round(r)
+	env._stats_round = r
+	-- processor 与 translator 的 env 不同，只通过当前 context 关联一次。
+	if env.engine.context.set_property then
+		next_session = next_session + 1
+		r.id = tostring(next_session)
+		sessions[r.id] = r
+		env.engine.context:set_property("_input_stats_session", r.id)
 	end
-	schema_name = env.engine.schema.schema_name or '未知'
-	-- 模块可能被多个方案/多个引擎复用（require 有缓存），初始化时先把上一轮的状态清干净
-	reset_round()
-	last_commit_ms = nil
-	capture_snapshot = nil
-	keyTouchCnt = 0
-	avgSpdInfo.startTime, avgSpdInfo.commitTime = 0, 0
-	avgSpdInfo.clickTime, avgSpdInfo.count, avgSpdInfo.codeLen = 0, 0, 0
-
-	-- 加载指定输入方案的历史统计数据
-	local migrated = load_stats_from_lua_file(new_sid)
-	active_schema_id = new_sid
-	-- 每个周期都要清洗。仅新建、迁移或修正后立即写盘，正常启动省去全表序列化。
-	if sanitize_stats() or migrated then
-		pcall(save_stats, new_sid)
-	end
-	save_dirty, last_save_time = false, os.time()
-	-- 更新皮肤（索引越界时回退到第 1 套）
-	local wskin = skinList[input_stats.progressBarSkinIdx_word] or skinList[1]
-	local cskin = skinList[input_stats.progressBarSkinIdx_code] or skinList[1]
-	progressBarField_word = wskin.field
-	progressBarEmpty_word = wskin.empty
-	progressBarField_code = cskin.field
-	progressBarEmpty_code = cskin.empty
-	-- 加载名人名言
-	quoteLoad()
-
-	-- 初始化随机数种子
-	math.randomseed(os.time())
-
 	-- 注册提交通知回调
 	env.notifier = env.engine.context.commit_notifier:connect(function(ctx)
-		capture_history(env)
+		local text = ctx:get_commit_text() or ""
+		text = capture_history(env, text) or text
+		-- 第五码触发前四码提交，此时 input 仍是旧编码。击键时间属于
+		-- 当前上屏，但字母是下一组的首码。待 update 确认它进入输入区。
+		if r.trigger and ctx.input == r.trigger.input then
+			r.code = r.code - 1
+			r.carry = r.trigger
+			r.carry.counted = isAllChineseCharacter(text) and text ~= ""
+		end
+		finish(r, text)
 	end)
 	env._cap_len = 0
 	env.update_notifier = env.engine.context.update_notifier:connect(function(ctx)
-		-- 只在输入变短（提前上屏/回删）或组合结束时扫描历史；普通打字每键都在变长，
+		r.redirect = nil
+		-- 空码顶掉旧编码时可能没有 commit 通知，首码仍需计键。
+		if not ctx:is_composing() and r.trigger then r.carry = r.trigger end
+		if r.carry and ctx.input == r.carry.key then
+			r.code = r.code + 1
+			if not r.carry.counted then
+				r.events[#r.events+1] = {at=r.carry.at, code=1, back=0, chars=0}
+			end
+			r.carry = nil
+		end
+		-- 只在输入未增长（提前上屏/回删）或组合结束时扫描历史；普通打字每键都在变长，
 		-- 每键都 to_table() 会制造大量临时表，间接抬高插件全量 GC 的成本。
 		local len = #(ctx.input or "")
-		if ctx:is_composing() and len >= (env._cap_len or 0) then
+		if ctx:is_composing() and len > (env._cap_len or 0) then
 			env._cap_len = len
+			r.trigger = nil
 			return
 		end
 		env._cap_len = len
 		capture_history(env)
+		r.trigger = nil
+		if not ctx:is_composing() then finish(r) end
 	end)
 	capture_history(env)
 end
@@ -1801,12 +1681,45 @@ local function finit(env)
 		env.update_notifier:disconnect()
 		env.update_notifier = nil
 	end
-	-- 仅当当前内存统计仍属于该方案时才落盘，防止旧会话晚于新会话销毁时把新方案数据写入旧方案文件
-	if active_schema_id == env.engine.schema.schema_id then
-		flush_save(env.engine.schema.schema_id)
-	end
-	reset_round()
-	last_commit_ms = nil
+	local r = env._stats_round
+	if r.id then sessions[r.id] = nil end
+	finish(r)
+	flush_save(schema_id)
 end
 
-return { init = init, fini = finit, func = translator, processor = processor }
+return { init = init, fini = finit, func = translator, processor = processor, refs = 0 }
+end
+
+local M = {}
+function M.init(env)
+	local schema = env.engine.schema
+	local id = schema.schema_id
+	local account = accounts[id] or new_account(id, schema.schema_name or "未知")
+	accounts[id] = account
+	account.refs = account.refs + 1
+	env._stats_account, env._stats_id = account, id
+	account.init(env)
+end
+
+function M.fini(env)
+	local account = env._stats_account
+	if not account then return end
+	account.fini(env)
+	account.refs = account.refs - 1
+	if account.refs == 0 then accounts[env._stats_id] = nil end
+	env._stats_account = nil
+end
+
+function M.func(input, seg, env)
+	if not env._stats_account then return end
+	return env._stats_account.func(input, seg, env)
+end
+
+function M.processor(key, env)
+	local account = env._stats_account or accounts[env.engine.schema.schema_id]
+	if not account then return 2 end
+	env._stats_account = account
+	return account.processor(key, env)
+end
+
+return M
